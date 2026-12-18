@@ -12,9 +12,14 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Executors;
+import java.util.stream.Stream;
 
 /**
  * Serves the triangle data of a design plus the debug page, on the JDK's built-in HTTP server:
@@ -22,7 +27,8 @@ import java.util.concurrent.Executors;
  * numbers together with the dimensions that can be edited, {@code /api/param} to change one of them,
  * {@code /api/component} to read and change the parameters of one component of the tree,
  * {@code /api/add} and {@code /api/remove} to build the design up and take it apart again,
- * {@code /api/simulations} for the simulations a design carries, and
+ * {@code /api/simulations} for the simulations a design carries, {@code /api/files} for the designs
+ * the page can open without typing a path, and
  * {@code /api/health} for diagnostics. The design stays open in memory between requests, so a
  * dimension change does not reload the file.
  *
@@ -72,6 +78,7 @@ public final class MeshServer {
 		http.createContext("/api/simulate", exchange -> server.handleSimulate(exchange, defaultInput));
 		http.createContext("/api/simulations", exchange -> server.handleSimulations(exchange, defaultInput));
 		http.createContext("/api/save", exchange -> server.handleSave(exchange, defaultInput));
+		http.createContext("/api/files", exchange -> server.handleFiles(exchange));
 		http.createContext("/api/health", exchange -> server.handleText(exchange, server.health(defaultInput)));
 		http.createContext("/", server::handleStatic);
 		http.setExecutor(Executors.newFixedThreadPool(2));
@@ -551,6 +558,57 @@ public final class MeshServer {
 		String name = source == null ? "design" : source.getFileName().toString();
 		int dot = name.lastIndexOf('.');
 		return (dot > 0 ? name.substring(0, dot) : name) + "-web.ork";
+	}
+
+	/**
+	 * Designs the page can offer instead of a path the person has to type: the {@code .ork} files at
+	 * the repository root and the examples the core ships. A phone keyboard is a poor instrument for
+	 * {@code D:\laragon\www\openrocket\...}, and a mistyped path used to leave the page with nothing
+	 * on it but an error.
+	 */
+	private void handleFiles(HttpExchange exchange) throws IOException {
+		List<String> groups = new ArrayList<>(2);
+		for (Map.Entry<String, Path> directory : designDirectories().entrySet()) {
+			Path dir = directory.getValue();
+			List<String> entries = new ArrayList<>();
+			try (Stream<Path> listed = Files.list(dir)) {
+				listed.filter(MeshServer::isDesignFile)
+						.sorted(Comparator.comparing(path -> path.getFileName().toString(),
+								String.CASE_INSENSITIVE_ORDER))
+						.forEach(path -> entries.add("{\"path\":" + Json.string(path.toString())
+								+ ",\"name\":" + Json.string(path.getFileName().toString()) + "}"));
+			}
+			if (!entries.isEmpty()) {
+				// Роль, а не подпись: текст на странице пишет страница, а путь сюда только для диагностики.
+				groups.add("{\"role\":" + Json.string(directory.getKey())
+						+ ",\"directory\":" + Json.string(dir.toString()) + ",\"designs\":["
+						+ String.join(",", entries) + "]}");
+			}
+		}
+		sendJson(exchange, 200, "{\"directories\":[" + String.join(",", groups) + "]}");
+	}
+
+	private static boolean isDesignFile(Path path) {
+		return path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".ork");
+	}
+
+	/**
+	 * The two directories worth offering, found from the working directory rather than hard-coded: the
+	 * ancestor holding {@code settings.gradle} is the repository root, and the examples live inside the
+	 * core's resources. Either may be absent in an odd checkout, so the caller skips what is missing.
+	 */
+	private static Map<String, Path> designDirectories() {
+		Path root = Path.of("").toAbsolutePath();
+		while (root != null && !Files.isReadable(root.resolve("settings.gradle"))) {
+			root = root.getParent();
+		}
+		if (root == null) {
+			return Map.of();
+		}
+		Map<String, Path> directories = new LinkedHashMap<>(2);
+		directories.put("root", root);
+		directories.put("examples", root.resolve("core").resolve("src/main/resources/datafiles/examples"));
+		return directories;
 	}
 
 	private void handleStatic(HttpExchange exchange) throws IOException {

@@ -119,6 +119,10 @@ const expression = `(() => {
 			undo: 'отменить=' + (document.getElementById('undo').disabled ? 'нет' : 'да')
 				+ '(' + (document.getElementById('undo').title || '—') + ') вернуть='
 				+ (document.getElementById('redo').disabled ? 'нет' : 'да'),
+			// Список дизайнов: сколько их сервер предложил и какой из них помечен открытым.
+			examples: (document.getElementById('examples').options.length - 1) + ' опций, выбрано '
+				+ (document.getElementById('examples').value ?
+					document.getElementById('examples').value.split(/[\\/]/).pop() : 'ничего'),
 			// Список симуляций читается как таблица: сколько строк, какая выбрана и какие числа в ней
 			// сидят — по ним видно, что выбор строки действительно меняет пролёт, а не подсветку.
 			sims: Array.from(document.querySelectorAll('#sims tbody tr')).map((row, index) =>
@@ -233,6 +237,63 @@ if (header) {
 				+ ' окон=' + response.headers.get('X-Ork-Viewers'))`
 	});
 	console.log(seen.result.value);
+}
+
+// Десятый аргумент — часть имени дизайна из списка: палец выбирает его из предложения сервера, а не
+// печатает путь, и после выбора на странице должны появиться числа нового файла.
+const example = process.argv[10];
+if (example) {
+	const chosen = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+		const wanted = ${JSON.stringify(example)};
+		const select = document.getElementById('examples');
+		const option = Array.from(select.options).find((item) =>
+			item.value && item.textContent.includes(wanted));
+		if (!option) {
+			return 'нет дизайна с именем, содержащим ' + wanted + ' (опций ' + (select.options.length - 1) + ')';
+		}
+		select.value = option.value;
+		select.dispatchEvent(new Event('change', { bubbles: true }));
+		return 'выбираю ' + option.textContent;
+	})()` });
+	console.log(chosen.result.value);
+	// Другой дизайн — это сетка, дерево, статика и пролёт заново.
+	await new Promise((done) => setTimeout(done, 12000));
+	const after = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
+	console.log(`после: ${after.examples} | ${after.status}`);
+}
+
+// Одиннадцатый аргумент — клавиша, нажимаемая с Ctrl (например, `z`): проверяется обработчик
+// клавиатуры, а не кнопка, поэтому событие посылается через CDP, как его посылает браузер.
+const key = process.argv[11];
+if (key) {
+	const before = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
+	console.log(`до клавиши: ${before.undo} | ${before.params}`);
+	const press = { key, code: 'Key' + key.toUpperCase(),
+		windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0), modifiers: 2 };
+	await send('Input.dispatchKeyEvent', { type: 'keyDown', ...press });
+	await send('Input.dispatchKeyEvent', { type: 'keyUp', ...press });
+	await new Promise((done) => setTimeout(done, 9000));
+	const after = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
+	console.log(`после Ctrl+${key}: ${after.undo} | ${after.params} | ${after.status}`);
+}
+
+// Двенадцатый аргумент — куда тыкнуть в схему, доля её ширины и высоты: «0.55,0.5». Проверяется, что
+// клик по схеме выбирает деталь и что выбор доходит до панели и адреса, а не остаётся подсветкой.
+const figurePoint = process.argv[12];
+if (figurePoint) {
+	const [fx, fy] = figurePoint.split(',').map(Number);
+	const clicked = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+		const canvas = document.getElementById('figure');
+		const box = canvas.getBoundingClientRect();
+		canvas.dispatchEvent(new MouseEvent('click', { bubbles: true,
+			clientX: box.left + box.width * ${fx}, clientY: box.top + box.height * ${fy} }));
+		return 'клик по схеме ${fx},${fy}';
+	})()` });
+	console.log(clicked.result.value);
+	// Выбор детали стоит ответа сервера: панель параметров читается с него.
+	await new Promise((done) => setTimeout(done, 4000));
+	const after = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
+	console.log(`после клика: ${after.figure} | ${after.params} | ${after.address}`);
 }
 
 // A screenshot through the same emulation, because the numbers say nothing about what a person sees.

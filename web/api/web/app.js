@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 const statusEl = document.getElementById('status');
 const inputEl = document.getElementById('file');
+const examplesEl = document.getElementById('examples');
 const uploadEl = document.getElementById('upload');
 const loadButton = document.getElementById('load');
 const saveButton = document.getElementById('save');
@@ -85,6 +86,12 @@ let selectedId = null;
 let lastFigure = null;
 /** Сколько сценарных единиц в метре, по серверу (`X-Mesh-Scale`); нужно, чтобы поставить CG и CP. */
 let meshScale = 20;
+/**
+ * Обратное преобразование последней схемы: где начался график, сколько пикселей в единице и какие оси
+ * стали осью и вертикалью. Нужен клику по схеме — без него нельзя превратить точку экрана в точку
+ * дизайна, а придумывать его заново в двух местах значило бы разъезжаться с рисунком.
+ */
+let figureMap = null;
 /** What the last answer said the selected component may carry, straight from the core's isCompatible. */
 let addableTypes = [];
 let distance = 80;
@@ -1303,6 +1310,7 @@ function drawFigure() {
 		ctx.fillStyle = '#93a0ac';
 		ctx.fillText('схемы нет', 12, 18);
 		figureCaptionEl.textContent = '';
+		figureMap = null;
 		return;
 	}
 
@@ -1321,6 +1329,7 @@ function drawFigure() {
 	};
 	const xOf = (along) => offset.x + (along - data.boundsMin[axial]) * pxPerUnit;
 	const yOf = (across) => offset.y - across * pxPerUnit;
+	figureMap = { axial, vertical, pxPerUnit, offset, boundsMin: data.boundsMin };
 
 	// Крайние контуры считаются по колонкам: по корзинке на пиксель ширины, в них заносятся крайние
 	// точки каждой спроецированной стороны. Заливать сами треугольники нельзя: замкнутая поверхность
@@ -1368,12 +1377,13 @@ function drawFigure() {
 			}
 		}
 		// У самой ракеты своей геометрии нет — её рисуют дети, — и из пустого среза размеры вышли бы
-		// «-Infinity × -Infinity»: деталь без треугольников остаётся без размеров, но с именем.
+		// «-Infinity × -Infinity»: деталь без треугольников остаётся без размеров, но с именем. Для неё
+		// числа выше и есть её размеры, поэтому вслух говорится это, а не диагноз про геометрию.
 		if (isFinite(along[0])) {
 			pieceText = ` · ${piece.name}: ${((along[1] - along[0]) / meshScale * 1000).toFixed(1)}`
 				+ ` × ${((across[1] - across[0]) / meshScale * 1000).toFixed(1)} мм`;
 		} else {
-			pieceText = ` · ${piece.name}: без своей геометрии`;
+			pieceText = ` · ${piece.name}: габариты всей ракеты`;
 		}
 	}
 
@@ -1442,6 +1452,54 @@ function drawFigure() {
 }
 
 /** Заносит треугольники диапазона индексов в крайние контуры колонок проекции. */
+/**
+ * Клик по схеме выбирает деталь. Под точкой курсора их лежит несколько — стабилизатор внутри корпуса,
+ * корпус внутри ступени, — поэтому берётся самая маленькая из накрывших точку: именно в неё человек и
+ * целился. Габариты берутся по вершинам срезов, то есть по тем же числам, что рисуют схему.
+ */
+function pickFromFigure(event) {
+	if (!lastFigure || !figureMap) {
+		return;
+	}
+	const rect = figureEl.getBoundingClientRect();
+	const along = (event.clientX - rect.left - figureMap.offset.x) / figureMap.pxPerUnit
+		+ figureMap.boundsMin[figureMap.axial];
+	const across = (figureMap.offset.y - (event.clientY - rect.top)) / figureMap.pxPerUnit;
+	const positions = lastFigure.positions;
+
+	let chosen = null;
+	let smallest = Infinity;
+	for (const part of parts) {
+		let alongMin = Infinity;
+		let alongMax = -Infinity;
+		let acrossMin = Infinity;
+		let acrossMax = -Infinity;
+		for (const [vertexStart, vertexCount] of part.slices) {
+			for (let vertex = vertexStart; vertex < vertexStart + vertexCount; vertex++) {
+				const at = vertex * 3;
+				const alongValue = positions[at + figureMap.axial];
+				const acrossValue = positions[at + figureMap.vertical];
+				alongMin = Math.min(alongMin, alongValue);
+				alongMax = Math.max(alongMax, alongValue);
+				acrossMin = Math.min(acrossMin, acrossValue);
+				acrossMax = Math.max(acrossMax, acrossValue);
+			}
+		}
+		if (!isFinite(alongMin) || along < alongMin || along > alongMax
+				|| across < acrossMin || across > acrossMax) {
+			continue;
+		}
+		const area = (alongMax - alongMin) * (acrossMax - acrossMin);
+		if (area < smallest) {
+			smallest = area;
+			chosen = part;
+		}
+	}
+	if (chosen) {
+		selectPart(chosen.id);
+	}
+}
+
 function projectEdges(positions, indices, indexStart, indexCount, axial, vertical, xOf, yOf, top, bottom,
 	columns, left) {
 	for (let i = indexStart; i < indexStart + indexCount; i += 3) {
@@ -1710,7 +1768,9 @@ async function loadModel(path) {
 		setStatus(`${data.vertexCount} вершин / ${data.indexCount / 3} треугольников · ${source} · `
 			+ `${Math.round(performance.now() - started)} мс`);
 	} catch (error) {
-		setStatus(`ошибка: ${error.message}`, true);
+		// Пустая страница после ошибки без подсказки выглядит сломанной: человек не обязан догадываться,
+		// что путь в поле можно заменить целиком, а не починять то, что в нём написано.
+		setStatus(`ошибка: ${error.message} · дизайн можно выбрать в списке`, true);
 	} finally {
 		loadButton.disabled = false;
 	}
@@ -1723,6 +1783,39 @@ async function defaultPath() {
 		return match ? match[1].trim() : '';
 	} catch (error) {
 		return '';
+	}
+}
+
+/**
+ * Списки дизайнов, которые сервер видит сам. Абсолютный путь пальцем не набрать, а опечатка в нём
+ * оставляла страницу с ошибкой и пустой моделью — со списком путь можно не печатать вовсе.
+ */
+async function fillDesignList() {
+	try {
+		const answer = await (await fetch('/api/files')).json();
+		for (const group of answer.directories ?? []) {
+			const folder = document.createElement('optgroup');
+			folder.label = group.role === 'examples' ? 'примеры ядра' : 'файлы в корне репозитория';
+			for (const design of group.designs) {
+				const option = document.createElement('option');
+				option.value = design.path;
+				option.textContent = design.name;
+				folder.appendChild(option);
+			}
+			examplesEl.appendChild(folder);
+		}
+		// Открытый файл лежит не только в этих двух каталогах: это может быть фикстура или то, что
+		// прислала ссылка. Своей строкой он попадает в список, и список показывает правду о том,
+		// что сейчас открыто, а не только о том, что удалось угадать по каталогу.
+		if (inputEl.value && !Array.from(examplesEl.options).some((option) => option.value === inputEl.value)) {
+			const option = document.createElement('option');
+			option.value = inputEl.value;
+			option.textContent = inputEl.value.split(/[\\/]/).pop() + ' (открыт)';
+			examplesEl.insertBefore(option, examplesEl.options[1]);
+		}
+	} catch (error) {
+		// Список — только удобство: если его нет, поле пути работает как раньше.
+		examplesEl.disabled = true;
 	}
 }
 
@@ -1833,11 +1926,42 @@ async function main() {
 	saveButton.addEventListener('click', saveDesign);
 	undoButton.addEventListener('click', () => undoRedo('/api/undo', 'отменено'));
 	redoButton.addEventListener('click', () => undoRedo('/api/redo', 'вернуто'));
+	// Клавиатура та же, что в настолке: пять правок подряд без отмены — и дизайн уже не тот, что хотел.
+	window.addEventListener('keydown', (event) => {
+		// В поле работает собственный отменитель браузера: отменять текст, когда человек чинит число,
+		// означает потерять набранное и не тронуть дизайн.
+		if (/^(INPUT|SELECT|TEXTAREA)$/.test(event.target.tagName)) {
+			return;
+		}
+		if (!event.ctrlKey && !event.metaKey) {
+			return;
+		}
+		const key = event.key.toLowerCase();
+		if (key !== 'z' && key !== 'y') {
+			return;
+		}
+		// «Ctrl+Shift+Z» наравне с «Ctrl+Y»: жесты расходятся по браузерам, и помнить, какой из них
+		// перехватил именно этот браузер, человек не должен.
+		const forward = key === 'y' || event.shiftKey;
+		event.preventDefault();
+		undoRedo(forward ? '/api/redo' : '/api/undo', forward ? 'вернуто' : 'отменено');
+	});
+	// Курсор-указатель схема носила с самого своего появления: теперь клик по ней и выбирает деталь.
+	figureEl.addEventListener('click', pickFromFigure);
 	seeThroughEl.addEventListener('change', applySeeThrough);
 	applySeeThrough();
 
 	// A ?file= in the page URL makes a rendered design a shareable link.
 	inputEl.value = query.get('file') || await defaultPath();
+	await fillDesignList();
+	// Отметить в списке то, что уже открыто: если файл пришёл из списка, человек видит какой именно.
+	examplesEl.value = inputEl.value;
+	examplesEl.addEventListener('change', () => {
+		if (examplesEl.value) {
+			inputEl.value = examplesEl.value;
+			loadModel(examplesEl.value);
+		}
+	});
 	await loadModel(inputEl.value);
 	await applyUrlDimensions(query);
 
