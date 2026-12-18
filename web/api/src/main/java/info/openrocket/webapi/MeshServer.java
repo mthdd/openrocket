@@ -58,6 +58,7 @@ public final class MeshServer {
 		http.createContext("/api/stats", exchange -> server.handleStats(exchange, defaultInput));
 		http.createContext("/api/tree", exchange -> server.handleTree(exchange, defaultInput));
 		http.createContext("/api/param", exchange -> server.handleParam(exchange, defaultInput));
+		http.createContext("/api/simulate", exchange -> server.handleSimulate(exchange, defaultInput));
 		http.createContext("/api/save", exchange -> server.handleSave(exchange, defaultInput));
 		http.createContext("/api/health", exchange -> server.handleText(exchange, server.health(defaultInput)));
 		http.createContext("/", server::handleStatic);
@@ -154,6 +155,25 @@ public final class MeshServer {
 			sendJson(exchange, 200, "{\"parts\":" + session.treeJson() + "}");
 		} catch (Exception e) {
 			sendText(exchange, 400, "tree failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+		}
+	}
+
+	/**
+	 * Flies the open design once and answers with the numbers of that flight. Slower than the statics
+	 * because the engine integrates the trajectory, and it says so in the response so that the page can
+	 * show which of its numbers cost what.
+	 */
+	private void handleSimulate(HttpExchange exchange, Path defaultInput) throws IOException {
+		try {
+			if (!session.isOpen()) {
+				session.open(defaultInput);
+			}
+			long started = System.nanoTime();
+			SimulationReport flight = session.simulate();
+			long millis = (System.nanoTime() - started) / 1_000_000;
+			sendJson(exchange, 200, "{\"flight\":" + flight.toJson() + ",\"millis\":" + millis + "}");
+		} catch (Exception e) {
+			sendText(exchange, 400, "simulate failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
 		}
 	}
 

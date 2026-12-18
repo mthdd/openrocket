@@ -156,4 +156,44 @@ class DesignSessionTest {
 		assertEquals(buffers.positions().length / 3, vertices, "the rows must account for every vertex");
 		assertEquals(buffers.indices().length, indices, "the rows must account for every index");
 	}
+
+	/**
+	 * The flight numbers the page shows, pinned for the sample design the way {@code CoreNumbersTest}
+	 * pins the statics: an 8.3&nbsp;kg rocket on the thrust curve stored in the file reaches about
+	 * 37&nbsp;m and 67&nbsp;m/s within the 1.07&nbsp;s the engine integrated.
+	 *
+	 * <p>That trajectory is short for a reason worth naming, because it looks wrong until it is
+	 * explained: the design has no recovery device and its stability margin is negative, so the engine
+	 * stopped right after burnout with the rocket still climbing at 64&nbsp;m/s and an angle of attack of
+	 * 100&deg;. Both complaints come back in {@link SimulationReport#warnings()} — which is exactly why
+	 * they are part of the answer rather than something the reader has to guess. The timings are printed
+	 * because they decide whether the browser may ask for a simulation after every slider change.</p>
+	 */
+	@Test
+	void simulationFliesTheDesignAndRepeatsItself() throws Exception {
+		DesignSession session = new DesignSession();
+		session.open(sample);
+
+		long started = System.nanoTime();
+		SimulationReport first = session.simulate();
+		long firstMillis = (System.nanoTime() - started) / 1_000_000;
+
+		started = System.nanoTime();
+		SimulationReport second = session.simulate();
+		long secondMillis = (System.nanoTime() - started) / 1_000_000;
+		System.out.printf("simulated %s in %d ms, repeated in %d ms%n", first, firstMillis, secondMillis);
+
+		assertEquals(36.875, first.apogeeM(), 0.05, "the highest point of the sample design");
+		assertEquals(66.88, first.maxVelocityMs(), 0.05, "the velocity peak of the sample design");
+		assertTrue(first.timeToApogeeS() > 0, "the climb must take time");
+		assertFalse(first.recoveryDeployed(), "the sample design has no recovery device");
+		assertEquals(first.timeToApogeeS(), first.flightTimeS(), 1e-9,
+				"the trajectory ends where the highest point is, the flight being cut short");
+		assertTrue(first.maxAccelerationG() > 1, "the rocket must accelerate faster than gravity falls");
+		// The text is the core's own, in the locale the tests run in.
+		assertTrue(String.join(";", first.warnings()).contains("No recovery device"),
+				"the engine's complaints must reach the page: " + first.warnings());
+		assertEquals(first.apogeeM(), second.apogeeM(), 1e-9, "a pinned seed must repeat the flight");
+		assertEquals(first.flightTimeS(), second.flightTimeS(), 1e-9, "a pinned seed must repeat the timing");
+	}
 }

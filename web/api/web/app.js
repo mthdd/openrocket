@@ -8,6 +8,8 @@ const saveButton = document.getElementById('save');
 const controlsEl = document.getElementById('controls');
 const statsEl = document.getElementById('stats');
 const treeEl = document.getElementById('tree');
+const flightEl = document.getElementById('flight');
+const seeThroughEl = document.getElementById('seeThrough');
 const sceneEl = document.getElementById('scene');
 
 /** Last answer from /api/stats or /api/param: dimensions the server allows to edit, plus the numbers. */
@@ -67,6 +69,25 @@ const selectedMaterial = new THREE.MeshStandardMaterial({
 	roughness: 0.65,
 	side: THREE.DoubleSide
 });
+
+/**
+ * How faint the unselected skin becomes when the viewer looks through the airframe. Chosen so that the
+ * motor inside a body tube is readable while the outline of the tube stays visible; the selected
+ * component never fades, or the selection would fade with it.
+ */
+const SEE_THROUGH_OPACITY = 0.42;
+
+/** Turns the translucent view of everything that is not selected on and off. */
+function applySeeThrough() {
+	const on = seeThroughEl.checked;
+	baseMaterial.transparent = on;
+	baseMaterial.opacity = on ? SEE_THROUGH_OPACITY : 1;
+	// A translucent surface must stop writing depth, otherwise the near wall of the outer tube wins the
+	// depth test and the components inside it stay exactly as hidden as they were.
+	baseMaterial.depthWrite = !on;
+	// Toggling transparency changes the compiled program, not just the blend state.
+	baseMaterial.needsUpdate = true;
+}
 
 function applyTransform() {
 	pivot.rotation.set(rotation.x, rotation.y, 0);
@@ -293,6 +314,57 @@ function renderStats(answer) {
 		statItem('калибр', millimeters(stats.caliberM)));
 }
 
+/** A number the page can print, including the answer's {@code null} for a value the core did not reach. */
+function fixed(value, digits) {
+	return value === null || value === undefined ? '—' : value.toFixed(digits);
+}
+
+/**
+ * Flies the open design on the server. Answered separately from {@code /api/param} because it costs
+ * the engine an order of magnitude more than the statics: the page keeps its sliders responsive by
+ * drawing everything it can before asking.
+ */
+async function fetchFlight() {
+	try {
+		const response = await fetch('/api/simulate');
+		const text = await response.text();
+		return response.ok ? JSON.parse(text) : { error: text };
+	} catch (error) {
+		return { error: `ошибка: ${error.message}` };
+	}
+}
+
+function renderFlight(answer) {
+	flightEl.textContent = '';
+	if (!answer) {
+		return;
+	}
+	if (answer.error) {
+		const failure = document.createElement('span');
+		failure.className = 'dim';
+		failure.textContent = answer.error;
+		flightEl.append(failure);
+		return;
+	}
+
+	const flight = answer.flight;
+	flightEl.append(
+		statItem('апогей', `${fixed(flight.apogeeM, 1)} м`),
+		statItem('макс. скорость', `${fixed(flight.maxVelocityMs, 1)} м/с`),
+		statItem('время', `${fixed(flight.flightTimeS, 2)} с`),
+		statItem('перегрузка', `${fixed(flight.maxAccelerationG, 1)} g`));
+
+	// What the engine complained about, in its own words. They usually explain the numbers above: a
+	// design with no recovery device stops being integrated shortly after burnout, so its "apogee" is
+	// the end of the trajectory rather than the top of a coast.
+	for (const warning of flight.warnings ?? []) {
+		const note = document.createElement('span');
+		note.className = 'dim';
+		note.textContent = warning;
+		flightEl.append(note);
+	}
+}
+
 function renderControls(dimensions) {
 	controlsEl.textContent = '';
 	for (const dimension of dimensions) {
@@ -337,8 +409,14 @@ async function applyParam(name, value) {
 		parts = await fetchTree();
 		applyMesh(data, parts);
 		renderTree(parts);
+		// Last, because the engine costs more than everything above put together and the redrawn model
+		// is worth more to the person moving the slider than the new apogee is.
+		const flight = await fetchFlight();
+		renderFlight(flight);
 		setStatus(`${data.vertexCount} вершин / ${data.indexCount / 3} треугольников · `
-			+ `статика ${statsMillis} мс · всего ${Math.round(performance.now() - started)} мс`);
+			+ `статика ${statsMillis} мс`
+			+ (flight.millis !== undefined ? ` · полёт ${flight.millis} мс` : '')
+			+ ` · всего ${Math.round(performance.now() - started)} мс`);
 	} catch (error) {
 		setStatus(`ошибка: ${error.message}`, true);
 	}
@@ -358,6 +436,8 @@ async function loadModel(path) {
 		report = await fetchReport();
 		renderControls(report.dimensions);
 		renderStats(report);
+		const flight = await fetchFlight();
+		renderFlight(flight);
 		setStatus(`${data.vertexCount} вершин / ${data.indexCount / 3} треугольников · ${source} · `
 			+ `${Math.round(performance.now() - started)} мс`);
 	} catch (error) {
@@ -459,6 +539,8 @@ async function main() {
 	loadButton.addEventListener('click', () => loadModel(inputEl.value.trim()));
 	uploadEl.addEventListener('change', () => loadModel(inputEl.value.trim()));
 	saveButton.addEventListener('click', saveDesign);
+	seeThroughEl.addEventListener('change', applySeeThrough);
+	applySeeThrough();
 
 	// A ?file= in the page URL makes a rendered design a shareable link.
 	inputEl.value = query.get('file') || await defaultPath();

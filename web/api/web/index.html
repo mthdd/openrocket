@@ -15,12 +15,13 @@
 	button:disabled { opacity: .5; cursor: default; }
 	#status { padding: 6px 12px; font-family: ui-monospace, Consolas, monospace; color: #b6c2cf; }
 	#status.error { color: #f0a8a8; }
-	#controls, #stats { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 4px 12px; }
+	#controls, #stats, #flight { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 4px 12px; }
 	#controls label { display: flex; align-items: center; gap: 8px; color: #b6c2cf; }
 	#controls input[type="range"] { width: 170px; accent-color: #7fb69a; }
-	#stats { font-family: ui-monospace, Consolas, monospace; color: #b6c2cf; }
-	#stats b { color: #e8eaed; font-weight: 600; }
+	#stats, #flight { font-family: ui-monospace, Consolas, monospace; color: #b6c2cf; }
+	#stats b, #flight b { color: #e8eaed; font-weight: 600; }
 	#stats b.bad { color: #f0a8a8; }
+	#flight .dim { color: #93a0ac; }
 	#main { display: flex; flex: 1 1 auto; min-height: 200px; }
 	#tree { flex: 0 0 250px; overflow: auto; padding: 4px 0; border-right: 1px solid #2b3138; font-size: 13px; }
 	#tree button { display: block; width: 100%; padding: 2px 8px; border: 0; background: none; color: #b6c2cf; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
@@ -38,6 +39,7 @@
 	<input id="file" name="file" type="text" spellcheck="false">
 	<button id="load" type="button">Загрузить</button>
 	<button id="save" type="button">Сохранить .ork</button>
+	<label class="see-through"><input id="seeThrough" type="checkbox" checked> сквозь корпус</label>
 </header>
 <div id="status">ожидание…</div>
 <div id="controls"></div>
@@ -46,6 +48,7 @@
 	<div id="tree"></div>
 	<div id="scene"></div>
 </div>
+<div id="flight"></div>
 
 <script>
 	// Set before any module runs so a failed import is still visible in the DOM.

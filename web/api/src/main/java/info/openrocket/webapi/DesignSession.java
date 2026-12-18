@@ -9,6 +9,7 @@ import info.openrocket.core.rocketcomponent.EllipticalFinSet;
 import info.openrocket.core.rocketcomponent.Rocket;
 import info.openrocket.core.rocketcomponent.RocketComponent;
 import info.openrocket.core.rocketcomponent.TrapezoidFinSet;
+import info.openrocket.core.simulation.exception.SimulationException;
 import info.openrocket.core.util.DecalNotFoundException;
 
 import java.io.IOException;
@@ -73,6 +74,14 @@ final class DesignSession {
 	/** Static numbers of the open design. */
 	synchronized ModelStats stats() {
 		return ModelStats.of(requireRocket());
+	}
+
+	/**
+	 * Flies the open design once through the simulation engine of the core. Synchronized like the rest:
+	 * the engine walks the component tree, and a mesh request must not reshape it at the same moment.
+	 */
+	synchronized SimulationReport simulate() throws SimulationException {
+		return SimulationReport.of(requireRocket());
 	}
 
 	/**
