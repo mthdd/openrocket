@@ -3,6 +3,7 @@ package info.openrocket.webapi;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import info.openrocket.core.startup.OpenRocketCore;
+import info.openrocket.swing.gui.figure3d.constants.RenderingConstants;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -196,6 +197,9 @@ public final class MeshServer {
 			exchange.getResponseHeaders().set("X-Mesh-Vertices", String.valueOf(buffers.positions().length / 3));
 			exchange.getResponseHeaders().set("X-Mesh-Triangles", String.valueOf(buffers.indices().length / 3));
 			exchange.getResponseHeaders().set("X-Mesh-Bounds", formatBounds(buffers));
+			// Scene units per metre, so the client can put metres-from-the-nose numbers (CG, CP) on the
+			// drawing without repeating the renderer's constant.
+			exchange.getResponseHeaders().set("X-Mesh-Scale", String.valueOf(RenderingConstants.WORLD_SCALE));
 			exchange.sendResponseHeaders(200, bodyLength(buffers));
 
 			try (OutputStream out = exchange.getResponseBody()) {

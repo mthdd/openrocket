@@ -9,6 +9,8 @@ open module info.openrocket.swing {
 	requires transitive info.openrocket.core;
 
 	exports info.openrocket.swing.gui.figure3d.geometry;
+	// The web adapter reports the mesh bounds in scene units and needs the scale that produced them.
+	exports info.openrocket.swing.gui.figure3d.constants;
 	exports info.openrocket.swing.gui.figure3d.scene.properties;
 
 	uses javax.script.ScriptEngineFactory;

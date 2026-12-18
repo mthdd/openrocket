@@ -64,8 +64,8 @@ await new Promise((done) => setTimeout(done, 12000));
 
 const expression = `(() => {
 		const de = document.documentElement;
-		const ids = ['status', 'controls', 'stats', 'main', 'tree', 'scene', 'params', 'sims',
-			'trajectory', 'trajectory-caption', 'flight', 'conditions'];
+		const ids = ['status', 'controls', 'stats', 'main', 'tree', 'scene', 'figure', 'figure-caption',
+			'params', 'sims', 'trajectory', 'trajectory-caption', 'flight', 'conditions'];
 		const rows = ids.map((id) => {
 			const element = document.getElementById(id);
 			if (!element) {
@@ -87,6 +87,31 @@ const expression = `(() => {
 			}).join(' · ') + ' || ' + Array.from(document.querySelectorAll('#params button'))
 					.map((button) => button.textContent).join(','),
 			flight: document.getElementById('flight').textContent.replace(/\s+/g, ' ').trim().slice(0, 120),
+			// 2D-схема: её числа сверяются с числами сервера, а не с картинкой. Подпись — тот же текст,
+			// что видит человек, поэтому проверять приходится именно его.
+			figure: (document.getElementById('figure-caption').textContent || 'пусто')
+				+ ' || ' + (document.documentElement.dataset.figure || 'нет датасета')
+				+ ' || canvas ' + document.getElementById('figure').width + 'x'
+				+ document.getElementById('figure').height
+				// Силуэт и подсветка выбранной детали проверяются по пикселям: «видно/не видно» на глаз
+				// не доказывает, что заливка вообще легла на canvas.
+				+ ' || ' + (() => {
+					const canvas = document.getElementById('figure');
+					const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+					let amber = 0;
+					let green = 0;
+					for (let i = 0; i < data.length; i += 4) {
+						if (data[i + 3] < 200) {
+							continue;
+						}
+						if (data[i] > 120 && data[i] > data[i + 2] + 40 && data[i + 1] < data[i] + 20) {
+							amber++;
+						} else if (data[i + 1] > data[i] + 10 && data[i + 1] > 90) {
+							green++;
+						}
+					}
+					return 'пикселей: корпус ' + green + ', выбрано ' + amber;
+				})(),
 			// Кнопки отмены: состояние важнее надписи — «отменить» должно становиться активным только тогда,
 			// когда на сервере есть что отменять, иначе человек жмёт в пустоту.
 			undo: 'отменить=' + (document.getElementById('undo').disabled ? 'нет' : 'да')
@@ -105,6 +130,7 @@ console.log(probe.result.value);
 // The same numbers as a table, so an overflowing row is obvious at a glance.
 const parsed = JSON.parse(probe.result.value);
 console.log(`viewport ${parsed.viewport[0]} x ${width ? height : 0}, page scrollWidth ${parsed.viewport[1]}`);
+console.log(`схема: ${parsed.figure}`);
 for (const row of parsed.rows) {
 	console.log(row === 'нет' ? row : `${String(row[0]).padEnd(20)} width ${String(row[1]).padStart(5)}  right ${String(row[3]).padStart(5)}  over ${String(row[4]).padStart(5)}`);
 }

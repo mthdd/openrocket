@@ -18,6 +18,8 @@ const trajectoryCaptionEl = document.getElementById('trajectory-caption');
 const conditionsEl = document.getElementById('conditions');
 const seeThroughEl = document.getElementById('seeThrough');
 const sceneEl = document.getElementById('scene');
+const figureEl = document.getElementById('figure');
+const figureCaptionEl = document.getElementById('figure-caption');
 
 /**
  * Идентификатор окна. Сервер держит открытый дизайн отдельно для каждого окна, и это переживает
@@ -79,6 +81,10 @@ scene.add(keyLight);
 
 let model = null;
 let selectedId = null;
+/** Последняя сетка, сохранённая для 2D-схемы: она считает контур по тем же треугольникам, что и 3D. */
+let lastFigure = null;
+/** Сколько сценарных единиц в метре, по серверу (`X-Mesh-Scale`); нужно, чтобы поставить CG и CP. */
+let meshScale = 20;
 /** What the last answer said the selected component may carry, straight from the core's isCompatible. */
 let addableTypes = [];
 let distance = 80;
@@ -143,6 +149,8 @@ function resize() {
 	if (lastFlight) {
 		drawTrajectory(lastFlight);
 	}
+	// Схема — тоже canvas, и она тоже живёт в пикселях устройства: растянутая она врает о длине.
+	drawFigure();
 }
 
 /** Mesh bodies are big-endian; see MeshServer's class documentation for the layout. */
@@ -247,6 +255,7 @@ function applyMesh(data, tree) {
 	distance = Math.max(size.length(), 1);
 	model.position.copy(center).negate();
 	pivot.add(model);
+	lastFigure = data;
 	applySelection();
 	applyTransform();
 }
@@ -276,6 +285,7 @@ function renderTree(list) {
 function selectPart(id) {
 	selectedId = id;
 	applySelection();
+	drawFigure();
 	const part = parts.find(candidate => candidate.id === id);
 	selectionText = part ? ` · выбрано ${part.name}` : '';
 	renderStatus();
@@ -653,6 +663,10 @@ async function fetchMesh(path) {
 	if (!response.ok) {
 		throw new Error(await response.text());
 	}
+	// Сколько сценарных единиц в метре считает сервер, берётся из ответа: схема ставит CG и CP по
+	// числам из статистики, а они в метрах. Старый сервер без заголовка оставляет прежнее значение,
+	// а не нулевой масштаб, из-за которого все метки схемы схлопнулись бы в одну точку.
+	meshScale = Number(response.headers.get('X-Mesh-Scale')) || meshScale;
 	return parseMesh(await response.arrayBuffer());
 }
 
@@ -1258,6 +1272,264 @@ function drawTrajectory(flight) {
 	trajectoryCaptionEl.textContent = curveNames.join(' · ');
 }
 
+/**
+ * 2D-схема — боковой вид того же дизайна, что рисует 3D-вид: те же треугольники, спроецированные на
+ * плоскость оси. Отдельной модели у схемы нет, поэтому её габариты обязаны совпадать с габаритами
+ * сетки, и проверяется это числами, а не глазом.
+ *
+ * <p>Осью схемы берётся самое длинное направление габарита, вертикалью — следующее за ним: ракета —
+ * стержень, и при таком выборе стабилизаторы попадают на вид целиком. Масштаб один на оба направления,
+ * иначе схема врёт о пропорциях, а высота поля диктуется не шириной, а поперечником — он меньше.</p>
+ */
+function drawFigure() {
+	const ratio = window.devicePixelRatio || 1;
+	const width = Math.max(320, figureEl.clientWidth);
+	const height = figureEl.clientHeight || 200;
+	if (figureEl.width !== Math.round(width * ratio) || figureEl.height !== Math.round(height * ratio)) {
+		figureEl.width = Math.round(width * ratio);
+		figureEl.height = Math.round(height * ratio);
+	}
+	const ctx = figureEl.getContext('2d');
+	ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+	ctx.clearRect(0, 0, width, height);
+	ctx.font = '10px ui-monospace, Consolas, monospace';
+
+	const data = lastFigure;
+	const spans = [0, 1, 2].map((axis) => (data ? data.boundsMax[axis] - data.boundsMin[axis] : 0));
+	const axes = [0, 1, 2].sort((a, b) => spans[b] - spans[a]);
+	const axial = axes[0];
+	const vertical = axes[1];
+	if (!data || spans[axial] <= 0 || spans[vertical] <= 0) {
+		ctx.fillStyle = '#93a0ac';
+		ctx.fillText('схемы нет', 12, 18);
+		figureCaptionEl.textContent = '';
+		return;
+	}
+
+	const pad = { left: 54, right: 18, top: 28, bottom: 30 };
+	const plotWidth = width - pad.left - pad.right;
+	const plotHeight = height - pad.top - pad.bottom;
+	const pxPerUnit = Math.min(plotWidth / spans[axial], plotHeight / spans[vertical]);
+	// Габаритный бокс центрируется в поле по середине своего размаха, а ось ракеты ищется тем же
+	// преобразованием: из-за стабилизаторов геометрия вокруг оси несимметрична, и центр бокса осью не
+	// является. Считается именно середина бокса, а не половина его размаха: при несимметричном боксе
+	// размах поставил бы рисунок за нижний край canvas, и нижняя половина корпуса пропала бы.
+	const offset = {
+		x: pad.left + (plotWidth - spans[axial] * pxPerUnit) / 2,
+		y: pad.top + plotHeight / 2
+			+ (data.boundsMin[vertical] + data.boundsMax[vertical]) / 2 * pxPerUnit
+	};
+	const xOf = (along) => offset.x + (along - data.boundsMin[axial]) * pxPerUnit;
+	const yOf = (across) => offset.y - across * pxPerUnit;
+
+	// Крайние контуры считаются по колонкам: по корзинке на пиксель ширины, в них заносятся крайние
+	// точки каждой спроецированной стороны. Заливать сами треугольники нельзя: замкнутая поверхность
+	// проецируется обеими своими сторонами, передняя и задняя половины дают противоположную обводку, и
+	// по правилу nonzero они гасят друг друга — внутри силуэта оставалась бы дыра.
+	const columns = Math.max(2, Math.round(plotWidth));
+	const top = new Float64Array(columns).fill(Infinity);
+	const bottom = new Float64Array(columns).fill(-Infinity);
+	const positions = data.positions;
+	const indices = data.indices;
+	projectEdges(positions, indices, 0, indices.length, axial, vertical, xOf, yOf, top, bottom, columns, pad.left);
+
+	ctx.fillStyle = 'rgba(159, 199, 176, 0.35)';
+	ctx.strokeStyle = '#b6c2cf';
+	traceEnvelope(ctx, top, bottom, columns, pad.left);
+	ctx.fill();
+	ctx.stroke();
+
+	// Выбранная деталь подсвечивается своим контуром поверх силуэта: без этого выбор был бы виден только
+	// в дереве, а на схеме деталь терялась бы внутри корпуса — ровно как в жизни.
+	const piece = parts.find((candidate) => candidate.id === selectedId);
+	let pieceText = '';
+	if (piece) {
+		const pieceTop = new Float64Array(columns).fill(Infinity);
+		const pieceBottom = new Float64Array(columns).fill(-Infinity);
+		for (const [, , indexStart, indexCount] of piece.slices) {
+			projectEdges(positions, indices, indexStart, indexCount, axial, vertical, xOf, yOf,
+				pieceTop, pieceBottom, columns, pad.left);
+		}
+		ctx.fillStyle = 'rgba(255, 195, 107, 0.5)';
+		traceEnvelope(ctx, pieceTop, pieceBottom, columns, pad.left);
+		ctx.fill();
+
+		// Размеры выбранной детали считаются по её собственным вершинам: схема обязана показать те же
+		// 150 мм длины и 40 мм диаметра, что стоят в полях панели, иначе она рисует не тот дизайн.
+		const along = [Infinity, -Infinity];
+		const across = [Infinity, -Infinity];
+		for (const [vertexStart, vertexCount] of piece.slices) {
+			for (let vertex = vertexStart; vertex < vertexStart + vertexCount; vertex++) {
+				const at = vertex * 3;
+				along[0] = Math.min(along[0], positions[at + axial]);
+				along[1] = Math.max(along[1], positions[at + axial]);
+				across[0] = Math.min(across[0], positions[at + vertical]);
+				across[1] = Math.max(across[1], positions[at + vertical]);
+			}
+		}
+		pieceText = ` · ${piece.name}: ${((along[1] - along[0]) / meshScale * 1000).toFixed(1)}`
+			+ ` × ${((across[1] - across[0]) / meshScale * 1000).toFixed(1)} мм`;
+	}
+
+	// Ось корпуса — штрихом: она объясняет, почему силуэт сверху и снизу зеркален, и служит базой для
+	// меток CG и CP, которые ставятся не от края поля, а от нуля поперечной координаты.
+	const axisY = yOf(0);
+	ctx.strokeStyle = '#5a6570';
+	ctx.setLineDash([4, 3]);
+	ctx.beginPath();
+	ctx.moveTo(pad.left, axisY);
+	ctx.lineTo(pad.left + plotWidth, axisY);
+	ctx.stroke();
+	ctx.setLineDash([]);
+
+	const stats = report?.stats;
+	// CG и CP различаются не только цветом, но и яркостью, штрихом и формой подписи: цвет один в пару
+	// таких меток не читается ни у кого, кто различает цвета плохо.
+	if (stats) {
+		const cgLabel = `CG ${millimeters(stats.cgX)}`;
+		const cpLabel = `CP ${millimeters(stats.cpX)}`;
+		const cgAt = data.boundsMin[axial] + stats.cgX * meshScale;
+		const cpAt = data.boundsMin[axial] + stats.cpX * meshScale;
+		markCentre(ctx, xOf(cgAt), axisY, pad.left, plotWidth, '#ffdca8', 'CG', millimeters(stats.cgX), 0);
+		// Запас устойчивости в 36 мм — это 24 px, а подпись «CG 189 мм» шире: вторая метка уходит на
+		// строку ниже, иначе две подписи сливаются в «CG 189 ммCP 225 мм», как это и было.
+		const crowded = Math.abs(xOf(cpAt) - xOf(cgAt)) < ctx.measureText(cgLabel).width + 8;
+		markCentre(ctx, xOf(cpAt), axisY, pad.left, plotWidth, '#7fb6d8', 'CP', millimeters(stats.cpX),
+			crowded ? 1 : 0);
+	}
+
+	// Размерная линия общей длины внизу: она единственная даёт масштабу опору — без числа рядом схему
+	// нельзя ни проверить, ни перенести на бумагу.
+	const lengthMm = spans[axial] / meshScale * 1000;
+	const acrossMm = spans[vertical] / meshScale * 1000;
+	const dimY = height - pad.bottom + 14;
+	ctx.strokeStyle = '#93a0ac';
+	ctx.beginPath();
+	ctx.moveTo(xOf(data.boundsMin[axial]), dimY);
+	ctx.lineTo(xOf(data.boundsMax[axial]), dimY);
+	ctx.moveTo(xOf(data.boundsMin[axial]), dimY - 4);
+	ctx.lineTo(xOf(data.boundsMin[axial]), dimY + 4);
+	ctx.moveTo(xOf(data.boundsMax[axial]), dimY - 4);
+	ctx.lineTo(xOf(data.boundsMax[axial]), dimY + 4);
+	ctx.stroke();
+	ctx.fillStyle = '#b6c2cf';
+	ctx.textAlign = 'center';
+	ctx.fillText(`${lengthMm.toFixed(1)} мм`, (xOf(data.boundsMin[axial]) + xOf(data.boundsMax[axial])) / 2, dimY - 7);
+
+	// Поперечник — той же размерной логикой, но у левого края: он отвечает на вопрос «пройдёт ли в
+	// трубу» и его удобно сравнивать с калибром из строки чисел.
+	ctx.beginPath();
+	ctx.moveTo(pad.left - 16, yOf(data.boundsMax[vertical]));
+	ctx.lineTo(pad.left - 16, yOf(data.boundsMin[vertical]));
+	ctx.moveTo(pad.left - 20, yOf(data.boundsMax[vertical]));
+	ctx.lineTo(pad.left - 12, yOf(data.boundsMax[vertical]));
+	ctx.moveTo(pad.left - 20, yOf(data.boundsMin[vertical]));
+	ctx.lineTo(pad.left - 12, yOf(data.boundsMin[vertical]));
+	ctx.stroke();
+	ctx.textAlign = 'right';
+	ctx.fillText(`${acrossMm.toFixed(1)}`, pad.left - 22, (yOf(data.boundsMax[vertical]) + yOf(data.boundsMin[vertical])) / 2 + 3);
+
+	// Числа схемы дублируются в DOM: сверять их надо с числами сервера, а не с картинкой на глаз.
+	document.documentElement.dataset.figure = `${lengthMm.toFixed(1)}x${acrossMm.toFixed(1)}`;
+	figureCaptionEl.textContent = `длина ${lengthMm.toFixed(1)} мм · поперечник ${acrossMm.toFixed(1)} мм`
+		+ ` · CG ${millimeters(stats?.cgX)} · CP ${millimeters(stats?.cpX)}` + pieceText;
+}
+
+/** Заносит треугольники диапазона индексов в крайние контуры колонок проекции. */
+function projectEdges(positions, indices, indexStart, indexCount, axial, vertical, xOf, yOf, top, bottom,
+	columns, left) {
+	for (let i = indexStart; i < indexStart + indexCount; i += 3) {
+		const x = [0, 0, 0];
+		const y = [0, 0, 0];
+		for (let k = 0; k < 3; k++) {
+			const at = indices[i + k] * 3;
+			x[k] = xOf(positions[at + axial]);
+			y[k] = yOf(positions[at + vertical]);
+		}
+		for (let k = 0; k < 3; k++) {
+			recordEdge(top, bottom, columns, left, x[k], y[k], x[(k + 1) % 3], y[(k + 1) % 3]);
+		}
+	}
+}
+
+/**
+ * Замыкает крайние контуры в путь: верх идёт слева направо, низ — обратно. Пустая колонка означает
+ * разрыв, и следующий силуэт начинается с нового пера, а не тянется через пропуск.
+ */
+function traceEnvelope(ctx, top, bottom, columns, left) {
+	ctx.beginPath();
+	let start = -1;
+	for (let column = 0; column <= columns; column++) {
+		const covered = column < columns && isFinite(top[column]);
+		if (covered && start < 0) {
+			start = column;
+			continue;
+		}
+		if (covered || start < 0) {
+			continue;
+		}
+		ctx.moveTo(left + start + 0.5, top[start]);
+		for (let filled = start + 1; filled < column; filled++) {
+			ctx.lineTo(left + filled + 0.5, top[filled]);
+		}
+		for (let filled = column - 1; filled >= start; filled--) {
+			ctx.lineTo(left + filled + 0.5, bottom[filled]);
+		}
+		ctx.closePath();
+		start = -1;
+	}
+}
+
+/** Заносит спроецированную сторону силуэта в крайние контуры покрываемых ею колонок. */
+function recordEdge(top, bottom, columnCount, left, x1, y1, x2, y2) {
+	const c1 = Math.min(columnCount - 1, Math.max(0, Math.floor(x1 - left)));
+	const c2 = Math.min(columnCount - 1, Math.max(0, Math.floor(x2 - left)));
+	recordEdgePoint(top, bottom, c1, y1);
+	recordEdgePoint(top, bottom, c2, y2);
+
+	const dx = x2 - x1;
+	if (dx === 0) {
+		return;
+	}
+	for (let column = Math.min(c1, c2); column <= Math.max(c1, c2); column++) {
+		const t = (left + column + 0.5 - x1) / dx;
+		if (t <= 0 || t >= 1) {
+			continue;
+		}
+		recordEdgePoint(top, bottom, column, y1 + (y2 - y1) * t);
+	}
+}
+
+function recordEdgePoint(top, bottom, column, y) {
+	if (column < 0 || column >= top.length) {
+		return;
+	}
+	if (y < top[column]) {
+		top[column] = y;
+	}
+	if (y > bottom[column]) {
+		bottom[column] = y;
+	}
+}
+
+/**
+ * Метка центра тяжести или центра давления: штрих от оси вверх и подпись над силуэтом. Значение вне
+ * корпуса меткой не показывается — на схеме его всё равно не видно, а число подписи говорит само за себя.
+ */
+function markCentre(ctx, x, axisY, plotLeft, plotWidth, color, caption, label, row) {
+	if (!isFinite(x) || x < plotLeft || x > plotLeft + plotWidth) {
+		return;
+	}
+	ctx.strokeStyle = color;
+	ctx.beginPath();
+	ctx.moveTo(x, axisY);
+	ctx.lineTo(x, 16);
+	ctx.stroke();
+	ctx.fillStyle = color;
+	ctx.textAlign = 'left';
+	ctx.fillText(`${caption} ${label}`, x + 3, 12 + (row || 0) * 11);
+}
+
 function renderControls(dimensions) {
 	controlsEl.textContent = '';
 	for (const dimension of dimensions) {
@@ -1323,6 +1595,7 @@ async function redrawAfterChange(answer, started, rereadPanel = false) {
 	parts = await fetchTree();
 	applyMesh(data, parts);
 	renderTree(parts);
+	drawFigure();
 	// У panel уже готовые значения в том же ответе; после ползунка их там нет, и панель перечитывается.
 	// После мотора — перечитывается всегда: ответ описывает деталь-монт, а человек стоит на узле
 	// «двигатель», и ряд этого узла живёт своим запросом.
@@ -1423,6 +1696,7 @@ async function loadModel(path) {
 		const wanted = query.get('sel');
 		selectedId = parts.some((part) => part.id === wanted) ? wanted : '';
 		applySelection();
+		drawFigure();
 		await renderComponentPanel(selectedId);
 		pendingConfiguration = query.get('conf');
 		const flight = await fetchFlight(conditionsFromQuery(query));

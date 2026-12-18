@@ -69,8 +69,14 @@
 	#tree button { display: block; width: 100%; padding: 2px 8px; border: 0; background: none; color: #b6c2cf; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 	#tree button:hover { background: #262c33; }
 	#tree button.selected { background: #3a4a55; color: #ffdca8; }
-	#scene { flex: 1 1 auto; min-width: 0; overflow: hidden; }
+	#view { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+	#scene { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
 	canvas { display: block; cursor: grab; }
+	/* 2D-схема под моделью: тот же дизайн, но в виде, где размеры читаются линейкой, а не на глаз.
+	   Высота выбрана по соотношению сторон типового дизайна — при 150 px ракета вписывалась бы в треть
+	   ширины, при 200 px она занимает большую часть строки, не съедая саму модель. */
+	#figure { display: block; width: 100%; height: 200px; border-top: 1px solid #2b3138; cursor: pointer; }
+	#figure-caption { padding: 0 12px 4px; color: #93a0ac; font-size: 12px; }
 	/* Жест принадлежит модели, а не странице: без touch-action браузер сперва ждёт, не прокрутка ли
 	   это, и потом прокручивает страницу под пальцем, а модель дёргается вместе с ней. Только сцена:
 	   график под моделью — тоже canvas, и у него пальцем как раз листают страницу. */
@@ -82,6 +88,7 @@
 		#main { flex-direction: column; }
 		#tree { flex: 0 0 auto; max-height: 132px; border-right: 0; border-bottom: 1px solid #2b3138; }
 		#trajectory { height: 120px; }
+		#figure { height: 150px; }
 		header { gap: 6px; }
 		input[name="file"] { flex: 1 1 180px; }
 	}
@@ -116,7 +123,11 @@
 <div id="stats"></div>
 <div id="main">
 	<div id="tree"></div>
-	<div id="scene"></div>
+	<div id="view">
+		<div id="scene"></div>
+		<canvas id="figure" width="1200" height="200"></canvas>
+		<div id="figure-caption"></div>
+	</div>
 </div>
 <div id="params"></div>
 <canvas id="trajectory" width="1200" height="150"></canvas>
