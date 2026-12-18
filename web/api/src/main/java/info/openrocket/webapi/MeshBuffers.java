@@ -1,5 +1,6 @@
 package info.openrocket.webapi;
 
+import info.openrocket.core.motor.Motor;
 import info.openrocket.core.rocketcomponent.Rocket;
 import info.openrocket.core.rocketcomponent.RocketComponent;
 import info.openrocket.swing.gui.figure3d.geometry.IntList;
@@ -18,13 +19,36 @@ import java.util.List;
 /**
  * Triangle data of a design flattened into typed arrays, ready to hand to WebGL.
  *
+ * <p>The arrays hold one concatenated buffer, so a client that wants to draw or highlight one
+ * component on its own needs {@link #parts()} to know which slice belongs to which component. The
+ * order of the parts is the order of the data, which is the order of the component tree — see
+ * {@link #treePosition}.</p>
+ *
  * @param positions world-space vertex positions, three floats per vertex, in renderer scene units
  * @param normals   world-space unit normals, three floats per vertex
  * @param indices   triangle indices into {@code positions}, three per triangle
  * @param boundsMin lower corner of the world bounds, three floats, scene units
  * @param boundsMax upper corner of the world bounds, three floats, scene units
+ * @param parts     one entry per rendered instance, in the order the data was appended
  */
-public record MeshBuffers(float[] positions, float[] normals, int[] indices, float[] boundsMin, float[] boundsMax) {
+public record MeshBuffers(float[] positions, float[] normals, int[] indices, float[] boundsMin, float[] boundsMax,
+		List<Part> parts) {
+
+	/**
+	 * The slice of the buffers belonging to one instance.
+	 *
+	 * @param id      path of child indices from the rocket root, {@code ""} for the root itself; a motor
+	 *                hangs under its mount with a {@code motor} last element
+	 * @param name    component name, or the motor designation
+	 * @param type    simple class name of the component, or {@code Motor}
+	 * @param vertexStart first vertex index of this instance in {@code positions}
+	 * @param vertexEnd   one past the last vertex index
+	 * @param indexStart  first index of this instance in {@code indices}
+	 * @param indexEnd    one past the last index
+	 */
+	public record Part(String id, String name, String type, int vertexStart, int vertexEnd, int indexStart,
+			int indexEnd) {
+	}
 
 	private static final Comparator<RocketSceneSnapshot.ComponentInstance> BY_TREE_POSITION =
 			Comparator.comparing(instance -> treePosition(instance.component()));
@@ -59,22 +83,44 @@ public record MeshBuffers(float[] positions, float[] normals, int[] indices, flo
 		float[] positions = new float[vertexCount * 3];
 		float[] normals = new float[vertexCount * 3];
 		int[] indices = new int[indexCount];
+		List<Part> parts = new ArrayList<>(components.size() + motors.size());
 		int vertexOffset = 0;
 		int indexOffset = 0;
 
 		for (RocketSceneSnapshot.ComponentInstance instance : components) {
+			int meshIndexCount = instance.mesh().getIndices().size();
+			int vertexStart = vertexOffset;
 			vertexOffset = append(positions, normals, indices, vertexOffset, indexOffset, instance.mesh(),
 					instance.modelMatrix(), min, max);
-			indexOffset += instance.mesh().getIndices().size();
+			parts.add(new Part(treeId(instance.component()), instance.component().getName(),
+					instance.component().getClass().getSimpleName(), vertexStart, vertexOffset, indexOffset,
+					indexOffset + meshIndexCount));
+			indexOffset += meshIndexCount;
 		}
 		for (RocketSceneSnapshot.MotorInstance instance : motors) {
+			int meshIndexCount = instance.motorMesh().getIndices().size();
+			int vertexStart = vertexOffset;
 			vertexOffset = append(positions, normals, indices, vertexOffset, indexOffset, instance.motorMesh(),
 					instance.modelMatrix(), min, max);
-			indexOffset += instance.motorMesh().getIndices().size();
+			// The motor is not a component of the tree, but the 3D view groups it with its mount for
+			// selection, so the identifier follows the mount.
+			parts.add(new Part(treeId(instance.mountForSelectionGrouping()) + "/motor",
+					designation(instance), "Motor", vertexStart, vertexOffset, indexOffset,
+					indexOffset + meshIndexCount));
+			indexOffset += meshIndexCount;
 		}
 
 		return new MeshBuffers(positions, normals, indices,
-				new float[] { min.x, min.y, min.z }, new float[] { max.x, max.y, max.z });
+				new float[] { min.x, min.y, min.z }, new float[] { max.x, max.y, max.z }, parts);
+	}
+
+	private static String designation(RocketSceneSnapshot.MotorInstance instance) {
+		Motor motor = instance.motor();
+		if (motor == null) {
+			return "Motor";
+		}
+		String designation = motor.getDesignation();
+		return designation == null || designation.isBlank() ? motor.getClass().getSimpleName() : designation;
 	}
 
 	/**
@@ -122,5 +168,29 @@ public record MeshBuffers(float[] positions, float[] normals, int[] indices, flo
 			position.append(String.format(java.util.Locale.US, "%03d.", chain.get(i).getChildPosition(chain.get(i - 1))));
 		}
 		return position.append(component.getName()).toString();
+	}
+
+	/**
+	 * Identifier of a component within one design: the child positions from the rocket root joined by
+	 * slashes, so the first child of the rocket is {@code 0} and its second child is {@code 0/1}. The
+	 * rocket itself is the empty string. Positions rather than GUIDs because a file need not carry
+	 * GUIDs, and the tree the desktop shows is ordered by these positions.
+	 */
+	public static String treeId(RocketComponent component) {
+		List<RocketComponent> chain = new ArrayList<>();
+		for (RocketComponent current = component; current != null && current.getParent() != null;
+				current = current.getParent()) {
+			chain.add(current);
+		}
+
+		StringBuilder id = new StringBuilder();
+		for (int i = chain.size() - 1; i >= 0; i--) {
+			if (id.length() > 0) {
+				id.append('/');
+			}
+			RocketComponent child = chain.get(i);
+			id.append(child.getParent().getChildPosition(child));
+		}
+		return id.toString();
 	}
 }

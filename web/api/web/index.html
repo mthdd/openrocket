@@ -21,7 +21,12 @@
 	#stats { font-family: ui-monospace, Consolas, monospace; color: #b6c2cf; }
 	#stats b { color: #e8eaed; font-weight: 600; }
 	#stats b.bad { color: #f0a8a8; }
-	#scene { flex: 1 1 auto; min-height: 200px; overflow: hidden; }
+	#main { display: flex; flex: 1 1 auto; min-height: 200px; }
+	#tree { flex: 0 0 250px; overflow: auto; padding: 4px 0; border-right: 1px solid #2b3138; font-size: 13px; }
+	#tree button { display: block; width: 100%; padding: 2px 8px; border: 0; background: none; color: #b6c2cf; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+	#tree button:hover { background: #262c33; }
+	#tree button.selected { background: #3a4a55; color: #ffdca8; }
+	#scene { flex: 1 1 auto; min-width: 0; overflow: hidden; }
 	canvas { display: block; cursor: grab; }
 	canvas:active { cursor: grabbing; }
 </style>
@@ -37,7 +42,10 @@
 <div id="status">ожидание…</div>
 <div id="controls"></div>
 <div id="stats"></div>
-<div id="scene"></div>
+<div id="main">
+	<div id="tree"></div>
+	<div id="scene"></div>
+</div>
 
 <script>
 	// Set before any module runs so a failed import is still visible in the DOM.

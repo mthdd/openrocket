@@ -98,4 +98,62 @@ class DesignSessionTest {
 		assertTrue(Arrays.equals(a.positions(), b.positions()), "triangle order must not depend on the load");
 		assertTrue(Arrays.equals(a.indices(), b.indices()), "index order must not depend on the load");
 	}
+
+	/**
+	 * The browser slices one buffer into components, so the slices must tile the buffer: no gap, no
+	 * overlap, nothing outside.
+	 */
+	@Test
+	void partsCoverTheBuffersWithoutGaps() throws Exception {
+		DesignSession session = new DesignSession();
+		session.open(sample);
+		MeshBuffers buffers = session.mesh();
+
+		int vertexCursor = 0;
+		int indexCursor = 0;
+		for (MeshBuffers.Part part : buffers.parts()) {
+			assertEquals(vertexCursor, part.vertexStart(),
+					"the vertex slice of " + part.name() + " must start where the previous one ended");
+			assertEquals(indexCursor, part.indexStart(),
+					"the index slice of " + part.name() + " must start where the previous one ended");
+			assertTrue(part.vertexEnd() >= part.vertexStart(), "a slice must not run backwards");
+			vertexCursor = part.vertexEnd();
+			indexCursor = part.indexEnd();
+		}
+
+		assertEquals(buffers.positions().length / 3, vertexCursor, "the slices must cover every vertex");
+		assertEquals(buffers.indices().length, indexCursor, "the slices must cover every index");
+	}
+
+	/**
+	 * The tree is how a client names a component, so it must account for exactly the geometry the mesh
+	 * endpoint handed out — every instance, including each fin of a fin set and the motor, which is not
+	 * a component of the tree.
+	 */
+	@Test
+	void treeRowsAddUpToTheMesh() throws Exception {
+		DesignSession session = new DesignSession();
+		session.open(sample);
+		MeshBuffers buffers = session.mesh();
+
+		String tree = session.treeJson();
+		System.out.println("component tree: " + tree);
+		assertTrue(tree.startsWith("[{\"id\":\"\""), "the rocket itself must be the first row");
+		assertTrue(tree.contains("/motor\""), "the motor must hang under its mount");
+
+		java.util.regex.Matcher slices =
+				java.util.regex.Pattern.compile("\\[(\\d+),(\\d+),(\\d+),(\\d+)\\]").matcher(tree);
+		int vertices = 0;
+		int indices = 0;
+		int sliceCount = 0;
+		while (slices.find()) {
+			vertices += Integer.parseInt(slices.group(2));
+			indices += Integer.parseInt(slices.group(4));
+			sliceCount++;
+		}
+
+		assertEquals(buffers.parts().size(), sliceCount, "every instance of the mesh must belong to a row");
+		assertEquals(buffers.positions().length / 3, vertices, "the rows must account for every vertex");
+		assertEquals(buffers.indices().length, indices, "the rows must account for every index");
+	}
 }

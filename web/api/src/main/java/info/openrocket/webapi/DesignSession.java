@@ -15,7 +15,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.DoubleConsumer;
 import java.util.function.DoubleSupplier;
 
@@ -27,6 +29,9 @@ import java.util.function.DoubleSupplier;
  * synchronized because the HTTP executor has more than one thread and the rocket tree is mutable.</p>
  */
 final class DesignSession {
+
+	/** Last path element of a motor part, which is not a component of the tree. */
+	private static final String MOTOR_SUFFIX = "/motor";
 
 	/**
 	 * One editable dimension of the open design.
@@ -42,10 +47,13 @@ final class DesignSession {
 
 	private OpenRocketDocument document;
 	private Path source;
+	/** The mesh last handed out, so that {@link #treeJson()} cannot disagree with what the client drew. */
+	private MeshBuffers lastMesh;
 
 	synchronized void open(Path file) throws RocketLoadException {
 		document = new GeneralRocketLoader(file.toFile()).load();
 		source = file;
+		lastMesh = null;
 		bindDimensions();
 	}
 
@@ -58,12 +66,77 @@ final class DesignSession {
 	}
 
 	synchronized MeshBuffers mesh() {
-		return MeshBuffers.from(requireRocket());
+		lastMesh = MeshBuffers.from(requireRocket());
+		return lastMesh;
 	}
 
 	/** Static numbers of the open design. */
 	synchronized ModelStats stats() {
 		return ModelStats.of(requireRocket());
+	}
+
+	/**
+	 * The component tree as a browser needs it to draw a list and to pick one component out of the
+	 * merged mesh: an identifier, a name, a type, the depth for indentation, and the slices of the vertex
+	 * and index buffers the component owns.
+	 *
+	 * <p>A component may own several slices, because the renderer emits one instance per fin of a fin
+	 * set; a row therefore lists them all and the client highlights the whole set together.</p>
+	 *
+	 * <p>Answered from the mesh that was built last, not from a fresh one: the client pairs this answer
+	 * with the buffers it already holds, so rebuilding here would describe slices of a geometry it never
+	 * received. A component without geometry gets an empty list — it is still part of the design — and
+	 * the motors, which are not components, hang under the mount that carries them.</p>
+	 */
+	synchronized String treeJson() {
+		MeshBuffers buffers = lastMesh != null ? lastMesh : MeshBuffers.from(requireRocket());
+
+		Map<String, List<MeshBuffers.Part>> slicesByComponent = new LinkedHashMap<>();
+		Map<String, List<MeshBuffers.Part>> slicesByMotorMount = new LinkedHashMap<>();
+		for (MeshBuffers.Part part : buffers.parts()) {
+			if (part.id().endsWith(MOTOR_SUFFIX)) {
+				slicesByMotorMount
+						.computeIfAbsent(part.id().substring(0, part.id().length() - MOTOR_SUFFIX.length()),
+								key -> new ArrayList<>())
+						.add(part);
+			} else {
+				slicesByComponent.computeIfAbsent(part.id(), key -> new ArrayList<>()).add(part);
+			}
+		}
+
+		List<String> rows = new ArrayList<>();
+		for (RocketComponent component : requireRocket()) {
+			String id = MeshBuffers.treeId(component);
+			rows.add(row(id, component.getName(), component.getClass().getSimpleName(),
+					slicesByComponent.get(id)));
+			List<MeshBuffers.Part> motor = slicesByMotorMount.get(id);
+			if (motor != null) {
+				rows.add(row(id + MOTOR_SUFFIX, motor.get(0).name(), motor.get(0).type(), motor));
+			}
+		}
+		return "[" + String.join(",", rows) + "]";
+	}
+
+	private static String row(String id, String name, String type, List<MeshBuffers.Part> slices) {
+		StringBuilder ranges = new StringBuilder();
+		for (MeshBuffers.Part part : slices == null ? List.<MeshBuffers.Part>of() : slices) {
+			if (ranges.length() > 0) {
+				ranges.append(',');
+			}
+			ranges.append('[').append(part.vertexStart()).append(',')
+					.append(part.vertexEnd() - part.vertexStart()).append(',')
+					.append(part.indexStart()).append(',')
+					.append(part.indexEnd() - part.indexStart()).append(']');
+		}
+
+		int depth = id.isEmpty() ? 0 : (int) id.chars().filter(character -> character == '/').count() + 1;
+		return "{"
+				+ "\"id\":" + Json.string(id)
+				+ ",\"name\":" + Json.string(name)
+				+ ",\"type\":" + Json.string(type)
+				+ ",\"depth\":" + depth
+				+ ",\"slices\":[" + ranges + "]"
+				+ "}";
 	}
 
 	/** The editable dimensions with their current values, as a JSON array. */

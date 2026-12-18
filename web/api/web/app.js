@@ -7,14 +7,27 @@ const loadButton = document.getElementById('load');
 const saveButton = document.getElementById('save');
 const controlsEl = document.getElementById('controls');
 const statsEl = document.getElementById('stats');
+const treeEl = document.getElementById('tree');
 const sceneEl = document.getElementById('scene');
 
 /** Last answer from /api/stats or /api/param: dimensions the server allows to edit, plus the numbers. */
 let report = null;
+/** Last component tree, kept so that a selection can name the component it fell on. */
+let parts = [];
+
+let statusText = 'ожидание…';
+let statusIsError = false;
+let selectionText = '';
+
+function renderStatus() {
+	statusEl.textContent = statusIsError ? statusText : statusText + selectionText;
+	statusEl.classList.toggle('error', statusIsError);
+}
 
 function setStatus(text, isError = false) {
-	statusEl.textContent = text;
-	statusEl.classList.toggle('error', isError);
+	statusText = text;
+	statusIsError = isError;
+	renderStatus();
 }
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -35,9 +48,25 @@ const keyLight = new THREE.DirectionalLight(0xffffff, 2.0);
 keyLight.position.set(1, 1.2, 1);
 scene.add(keyLight);
 
-let mesh = null;
+let model = null;
+let selectedId = null;
 let distance = 80;
 const rotation = { x: -0.2, y: 0.5 };
+
+// Two shared materials rather than one per component: selection is then a reference swap, and the
+// highlight differs in lightness as well as hue, so it survives colour vision deficiency.
+const baseMaterial = new THREE.MeshStandardMaterial({
+	color: 0x9fc7b0,
+	metalness: 0.15,
+	roughness: 0.65,
+	side: THREE.DoubleSide
+});
+const selectedMaterial = new THREE.MeshStandardMaterial({
+	color: 0xffc36b,
+	metalness: 0.15,
+	roughness: 0.65,
+	side: THREE.DoubleSide
+});
 
 function applyTransform() {
 	pivot.rotation.set(rotation.x, rotation.y, 0);
@@ -99,24 +128,53 @@ function parseMesh(buffer) {
 	return { vertexCount, indexCount, boundsMin, boundsMax, positions, normals, indices };
 }
 
-function applyMesh(data) {
-	if (mesh) {
-		pivot.remove(mesh);
-		mesh.geometry.dispose();
-		mesh.material.dispose();
+/**
+ * Puts the design on screen, one mesh per component when the tree agrees with the buffers, so that a
+ * component can be picked out of the model. {@code tree} is optional: without it, or when the two
+ * arrived from different states of the design, the model is drawn as a single mesh.
+ */
+function applyMesh(data, tree) {
+	if (model) {
+		pivot.remove(model);
+		for (const child of model.children) {
+			child.geometry.dispose();
+		}
+	}
+	model = new THREE.Group();
+
+	const covered = Array.isArray(tree) ? tree.reduce((sum, part) => sum + totalOf(part, 1), 0) : -1;
+	const pieces = Array.isArray(tree) && tree.length > 0 && covered === data.vertexCount ? tree : [];
+	for (const part of pieces) {
+		// A fin set owns one slice per fin, so a component may arrive as several pieces of geometry.
+		for (const [vertexStart, vertexCount, indexStart, indexCount] of part.slices) {
+			if (indexCount === 0) {
+				continue;
+			}
+			const geometry = new THREE.BufferGeometry();
+			const vertexEnd = (vertexStart + vertexCount) * 3;
+			geometry.setAttribute('position', new THREE.BufferAttribute(data.positions.slice(vertexStart * 3, vertexEnd), 3));
+			geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals.slice(vertexStart * 3, vertexEnd), 3));
+			const indices = data.indices.slice(indexStart, indexStart + indexCount);
+			for (let i = 0; i < indices.length; i++) {
+				indices[i] -= vertexStart;
+			}
+			geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+
+			const piece = new THREE.Mesh(geometry, baseMaterial);
+			piece.userData.id = part.id;
+			model.add(piece);
+		}
 	}
 
-	const geometry = new THREE.BufferGeometry();
-	geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-	geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
-	geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
-
-	mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
-		color: 0x9fc7b0,
-		metalness: 0.15,
-		roughness: 0.65,
-		side: THREE.DoubleSide
-	}));
+	if (pieces.length === 0) {
+		const geometry = new THREE.BufferGeometry();
+		geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+		geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+		geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
+		const whole = new THREE.Mesh(geometry, baseMaterial);
+		whole.userData.id = '';
+		model.add(whole);
+	}
 
 	const center = new THREE.Vector3(
 		(data.boundsMin[0] + data.boundsMax[0]) / 2,
@@ -130,9 +188,51 @@ function applyMesh(data) {
 	// A rocket is a thin rod, so fitting the bounds diagonal leaves the frame mostly empty;
 	// 1.0 keeps it inside the horizontal field of view while filling a useful part of it.
 	distance = Math.max(size.length(), 1);
-	mesh.position.copy(center).negate();
-	pivot.add(mesh);
+	model.position.copy(center).negate();
+	pivot.add(model);
+	applySelection();
 	applyTransform();
+}
+
+/** Sums one position of every slice of a component: index 1 counts vertices, index 3 counts indices. */
+function totalOf(part, position) {
+	return part.slices.reduce((sum, slice) => sum + slice[position], 0);
+}
+
+/** Draws the component tree as a flat list indented by depth. */
+function renderTree(list) {
+	treeEl.textContent = '';
+	for (const part of list) {
+		const button = document.createElement('button');
+		button.type = 'button';
+		button.dataset.id = part.id;
+		button.style.paddingLeft = `${8 + part.depth * 12}px`;
+		button.textContent = part.name;
+		button.title = `${part.type} · ${part.id === '' ? 'ракета' : part.id} · ${totalOf(part, 3) / 3} треугольников`;
+		button.addEventListener('click', () => selectPart(part.id));
+		treeEl.append(button);
+	}
+	// The list is rebuilt after every parameter change, so the highlight has to be applied here too.
+	applySelection();
+}
+
+function selectPart(id) {
+	selectedId = id;
+	applySelection();
+	const part = parts.find(candidate => candidate.id === id);
+	selectionText = part ? ` · выбрано ${part.name}` : '';
+	renderStatus();
+}
+
+function applySelection() {
+	if (model) {
+		for (const piece of model.children) {
+			piece.material = piece.userData.id === selectedId ? selectedMaterial : baseMaterial;
+		}
+	}
+	for (const button of treeEl.querySelectorAll('button')) {
+		button.classList.toggle('selected', button.dataset.id === selectedId);
+	}
 }
 
 async function fetchMesh(path) {
@@ -145,6 +245,16 @@ async function fetchMesh(path) {
 		throw new Error(await response.text());
 	}
 	return parseMesh(await response.arrayBuffer());
+}
+
+/** Component tree of the design the buffers came from. Empty on failure: the model still draws whole. */
+async function fetchTree() {
+	try {
+		const response = await fetch('/api/tree');
+		return response.ok ? (await response.json()).parts : [];
+	} catch (error) {
+		return [];
+	}
 }
 
 async function fetchReport() {
@@ -224,7 +334,9 @@ async function applyParam(name, value) {
 		renderStats(report);
 		renderControls(report.dimensions);
 		const data = await fetchMesh();
-		applyMesh(data);
+		parts = await fetchTree();
+		applyMesh(data, parts);
+		renderTree(parts);
 		setStatus(`${data.vertexCount} вершин / ${data.indexCount / 3} треугольников · `
 			+ `статика ${statsMillis} мс · всего ${Math.round(performance.now() - started)} мс`);
 	} catch (error) {
@@ -239,7 +351,9 @@ async function loadModel(path) {
 		const started = performance.now();
 		const source = uploadEl.files[0] ? uploadEl.files[0].name : (path || 'путь по умолчанию');
 		const data = await fetchMesh(path);
-		applyMesh(data);
+		parts = await fetchTree();
+		applyMesh(data, parts);
+		renderTree(parts);
 
 		report = await fetchReport();
 		renderControls(report.dimensions);
@@ -350,6 +464,13 @@ async function main() {
 	inputEl.value = query.get('file') || await defaultPath();
 	await loadModel(inputEl.value);
 	await applyUrlDimensions(query);
+
+	// ?select= picks a component by its tree identifier, so a selection is a link too — and so a
+	// headless run can prove the path without clicking.
+	const selection = query.get('select');
+	if (selection !== null) {
+		selectPart(selection);
+	}
 
 	(function loop() {
 		requestAnimationFrame(loop);

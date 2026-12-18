@@ -56,6 +56,7 @@ public final class MeshServer {
 		HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
 		http.createContext("/api/mesh", exchange -> server.handleMesh(exchange, defaultInput));
 		http.createContext("/api/stats", exchange -> server.handleStats(exchange, defaultInput));
+		http.createContext("/api/tree", exchange -> server.handleTree(exchange, defaultInput));
 		http.createContext("/api/param", exchange -> server.handleParam(exchange, defaultInput));
 		http.createContext("/api/save", exchange -> server.handleSave(exchange, defaultInput));
 		http.createContext("/api/health", exchange -> server.handleText(exchange, server.health(defaultInput)));
@@ -137,6 +138,22 @@ public final class MeshServer {
 			sendJson(exchange, 200, report(session.stats()));
 		} catch (Exception e) {
 			sendText(exchange, 400, "stats failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+		}
+	}
+
+	/**
+	 * The component tree of the design that is open, with the slice of the mesh each component owns.
+	 * Answers about the open design rather than about a file, because the slices are only meaningful
+	 * next to the buffers the client already downloaded.
+	 */
+	private void handleTree(HttpExchange exchange, Path defaultInput) throws IOException {
+		try {
+			if (!session.isOpen()) {
+				session.open(defaultInput);
+			}
+			sendJson(exchange, 200, "{\"parts\":" + session.treeJson() + "}");
+		} catch (Exception e) {
+			sendText(exchange, 400, "tree failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
 		}
 	}
 
