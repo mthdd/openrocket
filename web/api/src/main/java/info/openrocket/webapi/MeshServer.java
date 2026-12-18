@@ -20,7 +20,8 @@ import java.util.concurrent.Executors;
  * {@code /} for the page, {@code /api/mesh} for the geometry, {@code /api/stats} for the static
  * numbers together with the dimensions that can be edited, {@code /api/param} to change one of them,
  * {@code /api/component} to read and change the parameters of one component of the tree,
- * {@code /api/add} and {@code /api/remove} to build the design up and take it apart again, and
+ * {@code /api/add} and {@code /api/remove} to build the design up and take it apart again,
+ * {@code /api/simulations} for the simulations a design carries, and
  * {@code /api/health} for diagnostics. The design stays open in memory between requests, so a
  * dimension change does not reload the file.
  *
@@ -64,6 +65,7 @@ public final class MeshServer {
 	http.createContext("/api/remove", exchange -> server.handleRemove(exchange, defaultInput));
 		http.createContext("/api/param", exchange -> server.handleParam(exchange, defaultInput));
 		http.createContext("/api/simulate", exchange -> server.handleSimulate(exchange, defaultInput));
+		http.createContext("/api/simulations", exchange -> server.handleSimulations(exchange, defaultInput));
 		http.createContext("/api/save", exchange -> server.handleSave(exchange, defaultInput));
 		http.createContext("/api/health", exchange -> server.handleText(exchange, server.health(defaultInput)));
 		http.createContext("/", server::handleStatic);
@@ -262,13 +264,47 @@ public final class MeshServer {
 					return;
 				}
 			}
-			long started = System.nanoTime();
-			SimulationReport flight = session.simulate();
-			long millis = (System.nanoTime() - started) / 1_000_000;
-			sendJson(exchange, 200, "{\"flight\":" + flight.toJson() + ",\"millis\":" + millis + "}");
+			sendJson(exchange, 200, simulateBody());
 		} catch (Exception e) {
 			sendText(exchange, 400, "simulate failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
 		}
+	}
+
+	/**
+	 * The simulations the open design carries, in the table the desktop shows them in. With {@code sim}
+	 * the row is selected first, and a {@code POST} duplicates it — which is the point of the list: a
+	 * second row is a second set of conditions over the same airframe, so the two can be compared instead
+	 * of one of them being edited away. Duplicating flies the copy and answers with the body of
+	 * {@code /api/simulate}, so the new row arrives with its own numbers under it rather than empty.
+	 */
+	private void handleSimulations(HttpExchange exchange, Path defaultInput) throws IOException {
+		try {
+			if (!session.isOpen()) {
+				session.open(defaultInput);
+			}
+			String row = parseQuery(queryParam(exchange)).get("sim");
+			if (row != null && !session.selectSimulation(row)) {
+				sendText(exchange, 404, "no simulation row: " + row);
+				return;
+			}
+			if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+				sendJson(exchange, 200, "{\"simulations\":" + session.simulationsJson() + "}");
+				return;
+			}
+			session.duplicateSimulation();
+			sendJson(exchange, 200, simulateBody());
+		} catch (Exception e) {
+			sendText(exchange, 400, "simulations failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+		}
+	}
+
+	/** The flight just flown, together with the list of simulations it belongs to. */
+	private String simulateBody() throws info.openrocket.core.simulation.exception.SimulationException {
+		long started = System.nanoTime();
+		SimulationReport flight = session.simulate();
+		long millis = (System.nanoTime() - started) / 1_000_000;
+		return "{\"flight\":" + flight.toJson() + ",\"simulations\":" + session.simulationsJson()
+				+ ",\"millis\":" + millis + "}";
 	}
 
 	/**

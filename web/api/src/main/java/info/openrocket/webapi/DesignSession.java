@@ -56,30 +56,32 @@ final class DesignSession {
 	private MeshBuffers lastMesh;
 
 	/**
-	 * Launch conditions kept between requests. A flight number means nothing to a reader who cannot see
-	 * the wind and the altitude it was flown under, and a page that resent them on every parameter change
-	 * would drift out of step with its own inputs as soon as one request failed.
+	 * Which simulation of the open design the page is looking at.
 	 *
-	 * <p>They are taken from a throwaway {@link Simulation} rather than built here, because that is the
-	 * object the core fills with the launch conditions a new simulation gets — the launch preferences
-	 * among them. A bare {@code new SimulationOptions()} flattens those preferences to its own zeros and
-	 * flies a different flight: on the sample design it reaches 182&nbsp;m where the conditions the
-	 * desktop starts a simulation with reach 37&nbsp;m, the turbulence being what tips an unstable
-	 * rocket over. Taking them from the core is also what keeps a harness number comparable with the
-	 * desktop number for the same design.</p>
+	 * <p>Launch conditions belong to a simulation here rather than to the session, exactly as they do in
+	 * the desktop, and that is what makes a list of simulations worth having: two rows are two sets of
+	 * conditions flown over one airframe, so a page that kept a single set of its own would report one
+	 * flight while showing another. The conditions are therefore read and written on
+	 * {@link Simulation#getOptions()}, which the core fills from the launch preferences for a simulation
+	 * that is new and from the file for a design that carried one. A bare {@code new
+	 * SimulationOptions()} instead flattens those preferences to its own zeros and flies a different
+	 * flight — on the sample design 182&nbsp;m where the core's conditions reach 37&nbsp;m — and taking
+	 * them from the core is what keeps a harness number comparable with the desktop number.</p>
 	 */
-	private SimulationOptions conditions;
-
-	/** Flight configuration the page selected, or {@code null} for the one the design selects itself. */
-	private FlightConfigurationId configuration;
+	private int simulationIndex;
 
 	synchronized void open(Path file) throws RocketLoadException {
 		document = new GeneralRocketLoader(file.toFile()).load();
 		source = file;
 		lastMesh = null;
-		// Both the conditions and the configuration belong to a design, so the previous one's mean nothing here.
-		conditions = new Simulation(requireRocket()).getOptions();
-		configuration = null;
+		simulationIndex = 0;
+		// A design that carries no simulation has nothing to list and nothing to fly, so it gets the one
+		// the desktop gives a new design, under the name the core hands out for it.
+		if (document.getSimulationCount() == 0) {
+			Simulation created = new Simulation(document, requireRocket());
+			created.setName(document.getNextSimulationName());
+			document.addSimulation(created);
+		}
 		bindDimensions();
 	}
 
@@ -102,33 +104,105 @@ final class DesignSession {
 	}
 
 	/**
-	 * Flies the open design once through the simulation engine of the core, under the conditions this
-	 * session holds. Synchronized like the rest: the engine walks the component tree, and a mesh request
-	 * must not reshape it at the same moment.
+	 * Flies the selected simulation of the open design through the simulation engine of the core.
+	 * Synchronized like the rest: the engine walks the component tree, and a mesh request must not
+	 * reshape it at the same moment.
 	 */
 	synchronized SimulationReport simulate() throws SimulationException {
-		return SimulationReport.of(requireRocket(), conditions, configuration);
+		return SimulationReport.of(selectedSimulation());
+	}
+
+	/** The simulations of the open design as the desktop's table shows them. */
+	synchronized String simulationsJson() {
+		return SimulationTable.json(document, selectedSimulation());
 	}
 
 	/**
-	 * Changes one launch condition, named as {@code /api/simulate} names it in its answer so that the
-	 * page reads and writes one spelling. {@code configuration} takes the key of a configuration the
-	 * design offers rather than a number.
+	 * Points the page at one simulation of the design, named by its row in {@link #simulationsJson()}.
+	 *
+	 * @return false when the design carries no simulation with that row
+	 * @throws IllegalArgumentException when the row is not a number
+	 */
+	synchronized boolean selectSimulation(String row) {
+		int index = rowIndex(row);
+		if (index < 0 || index >= document.getSimulationCount()) {
+			return false;
+		}
+		simulationIndex = index;
+		return true;
+	}
+
+	/**
+	 * Points the page at a row of the list, named the way {@link #simulationsJson()} numbers them. A row
+	 * out of range is clamped rather than refused, because the caller here is usually an address bar: a
+	 * page opened from a link reads its design again from disk, so the row the link remembered may no
+	 * longer exist, and the answer names the row it actually flew — which the page writes back.
+	 *
+	 * @throws IllegalArgumentException when the row is not a number at all
+	 */
+	private void selectRow(String row) {
+		simulationIndex = Math.max(0, Math.min(rowIndex(row), document.getSimulationCount() - 1));
+	}
+
+	/** @throws IllegalArgumentException when the text is not a row number */
+	private static int rowIndex(String row) {
+		try {
+			return Integer.parseInt(row.trim());
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException("simulation is not a number: " + row);
+		}
+	}
+
+	/**
+	 * Duplicates the selected simulation the way the desktop duplicates one, and makes the copy the
+	 * selected one: whoever asked for it came to change its conditions, not to look at the original.
+	 * The copy arrives without flight data, so its row reads as not yet calculated until it is flown.
+	 */
+	synchronized Simulation duplicateSimulation() {
+		Simulation original = selectedSimulation();
+		int index = document.getSimulationIndex(original);
+		Simulation copy = original.copy();
+		copy.setName(document.getNextSimulationName());
+		document.addSimulation(copy, index + 1);
+		simulationIndex = index + 1;
+		return copy;
+	}
+
+	/** The simulation the page is looking at, kept inside the list the open design carries. */
+	private Simulation selectedSimulation() {
+		List<Simulation> simulations = document.getSimulations();
+		if (simulations.isEmpty()) {
+			Simulation created = new Simulation(document, requireRocket());
+			created.setName(document.getNextSimulationName());
+			document.addSimulation(created);
+			return created;
+		}
+		return simulations.get(Math.min(simulationIndex, simulations.size() - 1));
+	}
+
+	/**
+	 * Changes one launch condition of the selected simulation, named as {@code /api/simulate} names it in
+	 * its answer so that the page reads and writes one spelling. {@code configuration} takes the key of a
+	 * configuration the design offers rather than a number, and {@code simulation} moves the page to
+	 * another row of the list without changing any condition.
 	 *
 	 * @return false when no condition has that name, which the caller reports as a bad request
 	 * @throws IllegalArgumentException when a value is not a number, or names a configuration the open
 	 *                                  design does not carry
 	 */
 	synchronized boolean setCondition(String name, String value) {
+		Simulation simulation = selectedSimulation();
+		SimulationOptions options = simulation.getOptions();
 		switch (name) {
-			case "launchRodLengthM" -> conditions.setLaunchRodLength(number(name, value));
-			case "launchAltitudeM" -> conditions.setLaunchAltitude(number(name, value));
-			case "windAverageMs" -> conditions.setWindSpeedAverage(number(name, value));
-			case "windDeviationMs" -> conditions.setWindSpeedDeviation(number(name, value));
-			case "turbulenceIntensity" -> conditions.setWindTurbulenceIntensity(number(name, value));
-			case "launchIntoWind" -> conditions.setLaunchIntoWind(yesNo(name, value));
-			case "standardAtmosphere" -> conditions.setISAAtmosphere(yesNo(name, value));
-			case "configuration" -> configuration = withConfiguration(value);
+			case "launchRodLengthM" -> options.setLaunchRodLength(number(name, value));
+			case "launchAltitudeM" -> options.setLaunchAltitude(number(name, value));
+			case "windAverageMs" -> options.setWindSpeedAverage(number(name, value));
+			case "windDeviationMs" -> options.setWindSpeedDeviation(number(name, value));
+			case "turbulenceIntensity" -> options.setWindTurbulenceIntensity(number(name, value));
+			case "launchIntoWind" -> options.setLaunchIntoWind(yesNo(name, value));
+			case "standardAtmosphere" -> options.setISAAtmosphere(yesNo(name, value));
+			case "configuration" -> simulation.setFlightConfigurationId(withConfiguration(value));
+			case "simulation" -> selectRow(value);
 			default -> {
 				return false;
 			}

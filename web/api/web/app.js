@@ -10,6 +10,7 @@ const statsEl = document.getElementById('stats');
 const treeEl = document.getElementById('tree');
 const paramsEl = document.getElementById('params');
 const flightEl = document.getElementById('flight');
+const simsEl = document.getElementById('sims');
 const trajectoryEl = document.getElementById('trajectory');
 const trajectoryCaptionEl = document.getElementById('trajectory-caption');
 const conditionsEl = document.getElementById('conditions');
@@ -610,6 +611,130 @@ function renderFlight(answer) {
 	renderConditions(flight);
 	syncUrlConditions(flight);
 	drawTrajectory(flight);
+	renderSimulations(answer);
+}
+
+/**
+ * The simulations of the design, in the table the desktop lists them in: one row per simulation, each
+ * with its own numbers. A design carries several because a second row is a second set of launch
+ * conditions over one airframe — the way to compare a longer delay with a shorter one without editing
+ * the flight that already produced the numbers on the screen.
+ */
+function renderSimulations(answer) {
+	simsEl.textContent = '';
+	const table = answer.simulations;
+	if (!table || !table.rows || !table.rows.length) {
+		return;
+	}
+
+	const wrap = document.createElement('div');
+	wrap.className = 'scroll';
+	const element = document.createElement('table');
+	// Головка и тело разделены намеренно: собранные из элементов строки не попадают в tbody сами
+	// собой, а без него ни подсветка выбранной строки, ни прокрутка заголовка не работают.
+	const head = document.createElement('thead');
+	const body = document.createElement('tbody');
+	for (const key of ['name', 'status', 'warnings', 'configuration', 'stepper']) {
+		const cell = document.createElement('th');
+		cell.textContent = table.labels[key];
+		head.append(cell);
+	}
+	for (const column of table.columns) {
+		const cell = document.createElement('th');
+		cell.textContent = column[1] ? `${column[0]}, ${column[1]}` : column[0];
+		head.append(cell);
+	}
+	element.append(head);
+
+	for (const row of table.rows) {
+		const line = document.createElement('tr');
+		if (row.selected) {
+			line.className = 'selected';
+		}
+		// Вся строка — цель для пальца: на телефоне столбцы узкие, и мимо подписи промахнуться легче,
+		// чем мимо строки.
+		line.addEventListener('click', () => applyConditions({ simulation: String(row.index) }));
+
+		const name = document.createElement('td');
+		name.textContent = row.name;
+		line.append(name);
+
+		const status = document.createElement('td');
+		status.textContent = row.status;
+		line.append(status);
+
+		const warnings = document.createElement('td');
+		warnings.textContent = row.warnings || '';
+		line.append(warnings);
+
+		const configuration = document.createElement('td');
+		configuration.textContent = row.configuration;
+		line.append(configuration);
+
+		const stepper = document.createElement('td');
+		stepper.textContent = row.stepper;
+		line.append(stepper);
+
+		for (const [column, value] of row.numbers.entries()) {
+			const cell = document.createElement('td');
+			cell.textContent = simNumber(value, table.columns[column][1]);
+			line.append(cell);
+		}
+		body.append(line);
+	}
+	element.append(body);
+	wrap.append(element);
+
+	const tools = document.createElement('div');
+	tools.className = 'tools';
+	const duplicate = document.createElement('button');
+	duplicate.type = 'button';
+	duplicate.textContent = 'Ещё одна симуляция';
+	duplicate.title = 'копия выбранной строки с её условиями, чтобы сравнить две';
+	duplicate.addEventListener('click', duplicateSimulation);
+	const note = document.createElement('span');
+	note.className = 'dim';
+	note.textContent = 'строка описывает свой пролёт; числа из файла остаются, пока строку не пересчитать здесь';
+	tools.append(duplicate, note);
+
+	simsEl.append(wrap, tools);
+	setUrlParam('sim', String(table.selected ?? 0));
+}
+
+/**
+ * One cell of the simulations table. Seconds get a decimal more than metres because a delay of 4,87 с
+ * is the number a person actually tunes, and a value the simulation never produced is said so rather
+ * than counted as zero.
+ */
+function simNumber(value, unit) {
+	if (value === null || value === undefined) {
+		return '—';
+	}
+	return unit === 'с' ? value.toFixed(2) : value.toFixed(1);
+}
+
+/**
+ * Duplicates the selected simulation and flies the copy, so the new row arrives with numbers of its own
+ * rather than a row of dashes: the copy exists to be compared with the original.
+ */
+async function duplicateSimulation() {
+	const started = performance.now();
+	setStatus('симуляция…');
+	try {
+		const response = await fetch('/api/simulations', { method: 'POST' });
+		const text = await response.text();
+		if (!response.ok) {
+			setStatus(text, true);
+			return;
+		}
+		const answer = JSON.parse(text);
+		renderFlight(answer);
+		const row = answer.simulations.rows[answer.simulations.selected];
+		setStatus(`симуляция «${row.name}» · апогей ${fixed(answer.flight.apogeeM, 1)} м`
+			+ ` · расчёт ${answer.millis} мс · всего ${Math.round(performance.now() - started)} мс`);
+	} catch (error) {
+		setStatus(`ошибка: ${error.message}`, true);
+	}
 }
 
 /**
@@ -642,6 +767,12 @@ function conditionsFromQuery(query) {
 		if (value !== null) {
 			changed[field.api] = value;
 		}
+	}
+	// Строка списка симуляций в адресе тем же правом, что и размеры: ссылка обязана вернуть тот же
+	// пролёт, а не первый попавшийся.
+	const simulation = query.get('sim');
+	if (simulation !== null) {
+		changed.simulation = simulation;
 	}
 	return changed;
 }
@@ -778,6 +909,7 @@ async function applyConditions(changed) {
 		// апогей от высоты старта сдвигается на десятки метров, а все прочие строки остаются такими же.
 		const [changedName, changedValue] = Object.entries(changed)[0];
 		const changedLabel = changedName === 'configuration' ? 'конфигурация'
+			: changedName === 'simulation' ? 'симуляция'
 			: conditionFields.find((field) => field.name === changedName)?.label ?? changedName;
 		setStatus(`${changedLabel} ${changedValue} · апогей ${fixed(answer.flight.apogeeM, 1)} м`
 			+ ` · расчёт ${answer.millis} мс · всего ${Math.round(performance.now() - started)} мс`);

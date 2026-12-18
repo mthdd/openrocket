@@ -142,20 +142,16 @@ public record SimulationReport(double apogeeM, double timeToApogeeS, double maxV
 	}
 
 	/**
-	 * A throwaway simulation per request over conditions the session keeps: the session holds no
-	 * simulation objects, so a parameter change cannot leave stale flight data behind.
+	 * Flies the simulation the session selected and reports what it left behind. The simulation keeps
+	 * its own data afterwards, which is what the simulations table reads: a row of that table shows the
+	 * numbers of the flight it belongs to, not those of the last request the page made.
 	 *
-	 * @param options   conditions to fly under; copied, so the simulation cannot write back into them
-	 * @param fcid      flight configuration to use, or {@code null} for the one the design selects
+	 * @param simulation the design's simulation to fly, conditions and configuration included
 	 * @throws SimulationException when the design cannot be flown, for example a motor with no thrust
 	 */
-	public static SimulationReport of(Rocket rocket, SimulationOptions options,
-			info.openrocket.core.rocketcomponent.FlightConfigurationId fcid) throws SimulationException {
-		Simulation simulation = new Simulation(rocket);
-		simulation.copySimulationOptionsFrom(options);
-		if (fcid != null) {
-			simulation.setFlightConfigurationId(fcid);
-		}
+	public static SimulationReport of(Simulation simulation) throws SimulationException {
+		// The seed is fixed because SimulationOptions builds its wind model on a fresh Random, so without
+		// this two requests over one design would answer with two different flights.
 		SimulationOptions flown = simulation.getOptions();
 		flown.setRandomSeed(20241201);
 		flown.setRandomSeedFixed(true);
@@ -174,7 +170,7 @@ public record SimulationReport(double apogeeM, double timeToApogeeS, double maxV
 				data.getOptimumDelay(),
 				branch.getFirstEvent(FlightEvent.Type.RECOVERY_DEVICE_DEPLOYMENT) != null,
 				data.getBranchCount(), branch.getName(), simulation.getFlightConfigurationId().toString(),
-				configurationsOf(rocket),
+				configurationsOf(simulation.getRocket()),
 				new Conditions(used.getLaunchRodLength(), used.getLaunchAltitude(), used.getWindSpeedAverage(),
 						used.getWindSpeedDeviation(), used.getWindTurbulenceIntensity(), used.getLaunchIntoWind(),
 						used.isISAAtmosphere()),

@@ -64,7 +64,7 @@ await new Promise((done) => setTimeout(done, 12000));
 
 const expression = `(() => {
 		const de = document.documentElement;
-		const ids = ['status', 'controls', 'stats', 'main', 'tree', 'scene', 'params',
+		const ids = ['status', 'controls', 'stats', 'main', 'tree', 'scene', 'params', 'sims',
 			'trajectory', 'trajectory-caption', 'flight', 'conditions'];
 		const rows = ids.map((id) => {
 			const element = document.getElementById(id);
@@ -87,6 +87,11 @@ const expression = `(() => {
 			}).join(' · ') + ' || ' + Array.from(document.querySelectorAll('#params button'))
 					.map((button) => button.textContent).join(','),
 			flight: document.getElementById('flight').textContent.replace(/\s+/g, ' ').trim().slice(0, 120),
+			// Список симуляций читается как таблица: сколько строк, какая выбрана и какие числа в ней
+			// сидят — по ним видно, что выбор строки действительно меняет пролёт, а не подсветку.
+			sims: Array.from(document.querySelectorAll('#sims tbody tr')).map((row, index) =>
+				(row.className === 'selected' ? '*' : '') + Array.from(row.children)
+					.map((cell) => cell.textContent).join('|')).join(' ~ '),
 			rows });
 	})()`;
 let probe = await send('Runtime.evaluate', { returnByValue: true, expression });
@@ -101,15 +106,40 @@ for (const row of parsed.rows) {
 
 // Шестой аргумент, "Подпись поля=значение": страницу подталкивают так, как это делает палец — полю дают
 // значение и посылают change, — а числа после этого приходят с сервера, а не из того, что было набрано.
+// Седьмой аргумент — надпись кнопки («Добавить», «Удалить», «Ещё одна симуляция»): кнопка ищется по
+// тексту, как её ищет палец, а не по идентификатору, и результат читается на странице, а не в ответе
+// сервера. Нажимается раньше правки: вторая строка списка появляется именно затем, чтобы её править.
+const press = process.argv[7];
+if (press) {
+	const clicked = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+		const wanted = ${JSON.stringify(press)};
+		for (const button of document.querySelectorAll('#params button, #sims button')) {
+			if (button.textContent === wanted) {
+				button.click();
+				return 'нажал ' + wanted;
+			}
+		}
+		return 'нет кнопки ' + wanted;
+	})()` });
+	console.log(clicked.result.value);
+	await new Promise((done) => setTimeout(done, 9000));
+	const pressed = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
+	console.log(`после: ${pressed.params} | ${pressed.sims} | ${pressed.status}`);
+}
+
+// Шестой аргумент, "Подпись поля=значение": страницу подталкивают так, как это делает палец — полю дают
+// значение и посылают change, — а числа после этого приходят с сервера, а не из того, что было набрано.
 const edit = process.argv[6];
 if (edit) {
 	const [caption, ...rest] = edit.split('=');
 	const value = rest.join('=');
 	const typed = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
 		const wanted = ${JSON.stringify(caption)};
-		for (const label of document.querySelectorAll('#params label')) {
+		for (const label of document.querySelectorAll('#params label, #conditions label')) {
 			const input = label.querySelector('input, select');
-			if (input && label.querySelector('span').textContent.startsWith(wanted)) {
+			// Подпись панели лежит в span, подпись условия — текстом метки: щуп обязан находить и то, и другое.
+			const captionText = (label.querySelector('span') || label).textContent;
+			if (input && captionText.startsWith(wanted)) {
 				input.value = ${JSON.stringify(value)};
 				input.dispatchEvent(new Event('change', { bubbles: true }));
 				return 'правю ' + wanted + ' = ' + ${JSON.stringify(value)};
@@ -121,27 +151,26 @@ if (edit) {
 	// Правка стоит сетки, дерева и симуляции, поэтому ответ не мгновенный.
 	await new Promise((done) => setTimeout(done, 9000));
 	const after = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
-	console.log(`после: ${after.params} | ${after.status}`);
+	console.log(`после: ${after.params} | ${after.sims} | ${after.status}`);
 }
 
-// Седьмой аргумент — надпись кнопки панели («Добавить», «Удалить»): кнопка ищется по тексту, как её
-// ищет палец, а не по идентификатору, и результат тоже читается на странице, а не в ответе сервера.
-const press = process.argv[7];
-if (press) {
-	const clicked = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
-		const wanted = ${JSON.stringify(press)};
-		for (const button of document.querySelectorAll('#params button')) {
-			if (button.textContent === wanted) {
-				button.click();
-				return 'нажал ' + wanted;
-			}
+// Восьмой аргумент — номер строки списка симуляций: клик по строке, как его делает палец, а не вызов
+// API, поэтому проверяется и сам обработчик на странице, и то, какие числа оказались в таблице после.
+const pick = process.argv[8];
+if (pick) {
+	const chosen = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+		const lines = document.querySelectorAll('#sims tbody tr');
+		const wanted = Number(${JSON.stringify(pick)});
+		if (!lines[wanted]) {
+			return 'нет строки ' + wanted + ' из ' + lines.length;
 		}
-		return 'нет кнопки ' + wanted;
+		lines[wanted].click();
+		return 'клик по строке ' + wanted + ' из ' + lines.length;
 	})()` });
-	console.log(clicked.result.value);
+	console.log(chosen.result.value);
 	await new Promise((done) => setTimeout(done, 9000));
-	const pressed = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
-	console.log(`после: ${pressed.params} | ${pressed.status}`);
+	const picked = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
+	console.log(`после: ${picked.sims} | ${picked.status}`);
 }
 
 // A screenshot through the same emulation, because the numbers say nothing about what a person sees.

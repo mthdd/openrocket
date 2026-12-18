@@ -50,6 +50,20 @@
 	#params select { max-width: 300px; }
 	#params output { color: #e8eaed; font-family: ui-monospace, Consolas, monospace; }
 	#params .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+	/* Список симуляций — таблица, а не ряд полей: строк несколько, и сравнивать их надо поперёк.
+	   Поэтому ширина у неё своя, а переполнение прячется в прокрутке самой таблицы, чтобы страница
+	   на телефоне не растягивалась на девять числовых столбцов. */
+	#sims { padding: 4px 12px 10px; color: #b6c2cf; border-top: 1px solid #2b3138; }
+	#sims .scroll { overflow-x: auto; }
+	#sims table { border-collapse: collapse; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+	#sims th, #sims td { padding: 3px 12px 3px 0; text-align: right; white-space: nowrap; }
+	#sims th { color: #93a0ac; font-weight: 600; border-bottom: 1px solid #2b3138; }
+	#sims th:first-child, #sims td:first-child { text-align: left; }
+	#sims tbody tr { cursor: pointer; }
+	#sims tbody tr:hover { background: #262c33; }
+	#sims tr.selected { background: #3a4a55; color: #ffdca8; }
+	#sims .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+	#sims .dim { color: #93a0ac; }
 	#main { display: flex; flex: 1 1 auto; min-height: 200px; }
 	#tree { flex: 0 0 250px; overflow: auto; padding: 4px 0; border-right: 1px solid #2b3138; font-size: 13px; }
 	#tree button { display: block; width: 100%; padding: 2px 8px; border: 0; background: none; color: #b6c2cf; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
@@ -77,6 +91,8 @@
 		}
 		#conditions input[type="number"], #params input[type="number"] { width: 84px; }
 		#controls input[type="range"] { width: 130px; height: 28px; }
+		/* Строка таблицы — тоже цель: между числами достаточно воздуха, чтобы попасть по ней пальцем. */
+		#sims th, #sims td { padding: 8px 14px 8px 0; }
 	}
 </style>
 </head>
@@ -100,6 +116,7 @@
 <canvas id="trajectory" width="1200" height="150"></canvas>
 <div id="trajectory-caption"><span class="alt">высота</span> сплошной · <span class="vel">скорость</span> пунктиром · события полёта вертикальными штрихами</div>
 <div id="flight"></div>
+<div id="sims"></div>
 <div id="conditions"></div>
 
 <script>

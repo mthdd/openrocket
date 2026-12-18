@@ -390,6 +390,53 @@ class DesignSessionTest {
 		assertEquals(before, rows(session.treeJson()), "and the design is what it was");
 	}
 
+	/**
+	 * The simulations a design carries, listed the way the desktop lists them. The rows are not this
+	 * harness's invention: a design opened from a file brings its own simulation with the numbers that
+	 * file stored, duplicating makes a second set of conditions to compare, and it is flying a row that
+	 * puts numbers into it — which is also why a row reports its own flight rather than the last thing
+	 * the page asked for.
+	 */
+	@Test
+	void simulationsTableListsSelectsAndFliesRows() throws Exception {
+		String path = System.getProperty("openrocket.twoStageFile");
+		Path twoStage = path == null ? null : Path.of(path);
+		Assumptions.assumeTrue(twoStage != null && Files.isReadable(twoStage), "two-stage design not present: " + path);
+
+		DesignSession session = new DesignSession();
+		session.open(twoStage);
+
+		String listed = session.simulationsJson();
+		assertTrue(listed.contains("\"Simulation 1\""), "the design's own simulation must be listed: " + listed);
+		assertTrue(listed.contains("\"columns\":[[\""),
+				"the table must carry its headers, and the page must not invent them");
+		assertFalse(listed.contains("simpanel.col."),
+				"the headers come out of the core's catalog; a bare key means the lookup missed");
+		assertTrue(listed.contains("\"selected\":0"), "and the page starts on the first row");
+
+		assertTrue(session.selectSimulation("0"));
+		SimulationReport flown = session.simulate();
+		assertTrue(session.simulationsJson().contains("\"statusKey\":\"UPTODATE\""),
+				"a row flown here must read as current, as the desktop table marks it");
+
+		session.duplicateSimulation();
+		String copied = session.simulationsJson();
+		assertTrue(copied.contains("\"Simulation 2\""), "duplicating names the copy the way the core names it");
+		assertTrue(copied.contains("\"hasData\":false"), "the copy has not flown, and the row says so");
+		assertTrue(copied.contains("\"selected\":1"), "and the page moves to it, since it was made to be edited");
+
+		assertEquals(flown.apogeeM(), session.simulate().apogeeM(), 1e-9,
+				"a copy flies the same conditions until someone changes them");
+		assertTrue(session.selectSimulation("0"), "and a row of the list is selectable by its number");
+		assertTrue(session.setCondition("simulation", "9"),
+				"a link naming a row the reopened design lost is clamped, not refused");
+		assertTrue(session.simulationsJson().contains("\"selected\":1"),
+				"and the answer names the row it landed on, which is what the page writes back into the URL");
+		assertFalse(session.selectSimulation("9"), "a row the design does not have is refused outright");
+		assertThrows(IllegalArgumentException.class, () -> session.selectSimulation("first"),
+				"and a row that is not a number is not silently the first one");
+	}
+
 	/** The tree id of the first row of a given type, as the page would have found it. */
 	private static String idOf(String tree, String type) {
 		java.util.regex.Matcher matcher = java.util.regex.Pattern
