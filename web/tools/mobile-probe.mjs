@@ -77,7 +77,9 @@ const expression = `(() => {
 		});
 		return JSON.stringify({ viewport: [de.clientWidth, de.scrollWidth],
 			address: window.location.search,
-			status: document.getElementById('status').textContent.slice(0, 60),
+			// Статус читается целиком: суффиксы про формат и про чужие окна как раз влезают в конец строки,
+			// и срез в 60 символов их отрезал, оставляя иллюзию «а формат-то не показан».
+			status: document.getElementById('status').textContent.slice(0, 160),
 			controls: document.getElementById('controls').textContent.replace(/\s+/g, ' ').trim(),
 			// Значения полей, а не только подписи: "10" в поле после правки — это то, что осталось в ядре.
 			params: Array.from(document.querySelectorAll('#params label')).map((label) => {
@@ -220,7 +222,17 @@ if (header) {
 	console.log(pressed.result.value);
 	await new Promise((done) => setTimeout(done, 9000));
 	const after = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
-	console.log(`после: ${after.undo} | ${after.params} | ${after.flight}`);
+	console.log(`после: ${after.undo} | ${after.params} | ${after.flight} | ${after.status}`);
+	// Тот же запрос из самого браузера: если заголовок виден здесь, но его нет в статусе, значит страница
+	// крутит старый app.js, а не сервер его не отдаёт.
+	const seen = await send('Runtime.evaluate', {
+		returnByValue: true,
+		awaitPromise: true,
+		expression: `fetch('/api/save?probe=1', { method: 'POST' })
+			.then((response) => 'из браузера: версия=' + response.headers.get('X-Ork-Version')
+				+ ' окон=' + response.headers.get('X-Ork-Viewers'))`
+	});
+	console.log(seen.result.value);
 }
 
 // A screenshot through the same emulation, because the numbers say nothing about what a person sees.

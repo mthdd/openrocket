@@ -528,6 +528,9 @@ public final class MeshServer {
 			exchange.getResponseHeaders().set("Content-Type", "application/zip");
 			exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + saveName(session) + '"');
 			exchange.getResponseHeaders().set("X-Ork-Warnings", String.valueOf(saved.warnings()));
+			// В каком формате получился файл: ядро всегда пишет свою текущую версию, и человек должен
+			// видеть, что именно ушло в загрузку, — релизная настолка старше неё и откроет с предупреждением.
+			exchange.getResponseHeaders().set("X-Ork-Version", saved.formatVersion());
 			// Запись не блокируется: если файл держит ещё одно окно, победит последняя сохранение, и
 			// человек должен увидеть это в статусе, а не узнать по числа, которые пропали.
 			exchange.getResponseHeaders().set("X-Ork-Viewers",

@@ -1367,8 +1367,14 @@ function drawFigure() {
 				across[1] = Math.max(across[1], positions[at + vertical]);
 			}
 		}
-		pieceText = ` · ${piece.name}: ${((along[1] - along[0]) / meshScale * 1000).toFixed(1)}`
-			+ ` × ${((across[1] - across[0]) / meshScale * 1000).toFixed(1)} мм`;
+		// У самой ракеты своей геометрии нет — её рисуют дети, — и из пустого среза размеры вышли бы
+		// «-Infinity × -Infinity»: деталь без треугольников остаётся без размеров, но с именем.
+		if (isFinite(along[0])) {
+			pieceText = ` · ${piece.name}: ${((along[1] - along[0]) / meshScale * 1000).toFixed(1)}`
+				+ ` × ${((across[1] - across[0]) / meshScale * 1000).toFixed(1)} мм`;
+		} else {
+			pieceText = ` · ${piece.name}: без своей геометрии`;
+		}
 	}
 
 	// Ось корпуса — штрихом: она объясняет, почему силуэт сверху и снизу зеркален, и служит базой для
@@ -1758,7 +1764,12 @@ async function saveDesign() {
 		// Запись в файл не блокируется: если то же окно держит кто-то ещё, побеждает последнее
 		// сохранение, и об этом человек должен узнать сразу, а не по пропавшим числам.
 		const viewers = Number(response.headers.get('X-Ork-Viewers') || 0);
+		// Номер формата пишет ядро, и всегда текущий (сегодня это 1.11), а не тот, который достаточно:
+		// релизная настолка 1.10 такой файл откроет, но предупредит. Число в статусе — чтобы человек не
+		// узнавал об этом по чужому «файл сохранён из более новой версии».
+		const format = response.headers.get('X-Ork-Version');
 		setStatus(`сохранено ${name} · ${(blob.size / 1024).toFixed(0)} КБ`
+			+ (format ? ` · формат ${format}` : '')
 			+ (viewers > 0 ? ` · файл открыт ещё в ${viewers} ${viewers === 1 ? 'окне' : 'окнах'}` : ''));
 	} catch (error) {
 		setStatus(`ошибка: ${error.message}`, true);

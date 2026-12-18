@@ -16,7 +16,9 @@ import info.openrocket.core.simulation.SimulationOptions;
 import info.openrocket.core.simulation.exception.SimulationException;
 import info.openrocket.core.util.DecalNotFoundException;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -25,6 +27,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.DoubleConsumer;
 import java.util.function.DoubleSupplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /**
  * The design the server has open, with a couple of its dimensions editable in place.
@@ -547,14 +553,46 @@ final class DesignSession {
 		Path temp = Files.createTempFile("openrocket-save-", ".ork");
 		try {
 			saver.save(temp.toFile(), document);
-			return new Saved(Files.readAllBytes(temp), saver.getWarnings().size());
+			byte[] archive = Files.readAllBytes(temp);
+			return new Saved(archive, saver.getWarnings().size(), formatVersion(archive));
 		} finally {
 			Files.deleteIfExists(temp);
 		}
 	}
 
-	/** The archive and what the core had to say about writing it. */
-	record Saved(byte[] content, int warnings) {
+	/**
+	 * Какую версию формата ядро записало в архив. Вынимается из самих байтов, а не из константы:
+	 * `OpenRocketSaver.calculateNecessaryFileVersion` возвращает текущую версию всегда, независимо от
+	 * содержания, и единственное надёжное свидетельство о том, что ушло в файл, — заголовок внутри него.
+	 *
+	 * @return версия из `<openrocket version="…">` или пустая строка, если заголовка не нашлось
+	 */
+	static String formatVersion(byte[] archive) {
+		try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(archive))) {
+			for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+				if (!entry.getName().endsWith(".ork")) {
+					continue;
+				}
+				// Хватит начала: заголовок `<openrocket …>` идёт вторым объявлением после `<?xml …?>`,
+				// и читатель (`OpenRocketHandler`) смотрит только на него.
+				byte[] head = new byte[256];
+				int read = zip.read(head);
+				if (read <= 0) {
+					return "";
+				}
+				Matcher version = VERSION_IN_HEADER.matcher(new String(head, 0, read, StandardCharsets.UTF_8));
+				return version.find() ? version.group(1) : "";
+			}
+		} catch (IOException e) {
+			return "";
+		}
+		return "";
+	}
+
+	private static final Pattern VERSION_IN_HEADER = Pattern.compile("<openrocket\\s+version=\"([^\"]+)\"");
+
+	/** The archive, what the core had to say about writing it, and the file format it was written in. */
+	record Saved(byte[] content, int warnings, String formatVersion) {
 	}
 
 	private Rocket requireRocket() {

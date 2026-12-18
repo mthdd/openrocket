@@ -89,9 +89,23 @@ class DesignSessionTest {
 		}
 	}
 
+	/**
+	 * Версию формата выбирает ядро, и всегда свою текущую — `calculateNecessaryFileVersion` возвращает
+	 * константу, а не подсчёт по содержанию. Если этот тест упал, ядро перешло на новую версию, и решение
+	 * «показывать ли в браузере, что файл свежее релизной настолки» надо принять заново.
+	 */
 	@Test
-	void twoLoadsOfOneFileProduceTheSameBytes() throws Exception {
-		DesignSession first = new DesignSession();
+	void savedFileSaysWhichFormatItWasWrittenIn() throws Exception {
+		DesignSession session = new DesignSession();
+		session.open(sample);
+
+		DesignSession.Saved saved = session.save();
+		assertEquals("1.11", saved.formatVersion(),
+				"страница обещает показать именно ту версию, что лежит в архиве");
+	}
+
+	@Test
+	void twoLoadsOfOneFileProduceTheSameBytes() throws Exception {		DesignSession first = new DesignSession();
 		first.open(sample);
 		DesignSession second = new DesignSession();
 		second.open(sample);
