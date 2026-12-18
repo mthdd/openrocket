@@ -306,6 +306,7 @@ function applyMesh(data, tree) {
 	// Новая сетка — новая модель, и метки центра тяжести с центром давления надо поставить заново:
 	// они дети модели, а модель собрана заново.
 	addCentreMarkers();
+	addChute();
 	applySelection();
 	applyTransform();
 }
@@ -313,6 +314,38 @@ function applyMesh(data, tree) {
 /** Sums one position of every slice of a component: index 1 counts vertices, index 3 counts indices. */
 function totalOf(part, position) {
 	return part.slices.reduce((sum, slice) => sum + slice[position], 0);
+}
+
+/**
+ * Купол парашюта над носом модели на время пролёта. Настоящего купола в сетке нет — он не входит в
+ * геометрию до раскрытия, — поэтому здесь конус поперечником в полтора поперечника ракеты: это тот же
+ * показатель, что и отставание ступени, а не второй расчёт. Раскрывается он ровно с той секунды, какую
+ * назвал расчёт в событии раскрытия, и только в пролёте в 3D.
+ */
+function addChute() {
+	if (!model || !lastFigure) {
+		return;
+	}
+	const lateral = Math.max(lastFigure.boundsMax[1] - lastFigure.boundsMin[1],
+		lastFigure.boundsMax[2] - lastFigure.boundsMin[2], 0.05);
+	const height = lateral * 0.7;
+	const chute = new THREE.Mesh(new THREE.ConeGeometry(lateral * 0.8, height, 16, 1, true),
+		new THREE.MeshBasicMaterial({ color: 0xffdca8, transparent: true, opacity: 0.45,
+			side: THREE.DoubleSide }));
+	// Вершина конуса смотрит вдоль оси к ракете и встаёт ровно в срез носа; основание — за носом,
+	// куда уносит купол, когда ракета летит носом вниз.
+	chute.quaternion.setFromUnitVectors(AXES[1], AXES[axialAxis]);
+	chute.position.copy(AXES[axialAxis]).multiplyScalar(lastFigure.boundsMin[axialAxis] - height / 2);
+	chute.userData.chute = true;
+	chute.visible = false;
+	model.add(chute);
+	flightChute = chute;
+}
+
+/** Секунда, с которой купол считается раскрытым, или null, если раскрытия в этом пролёте не было. */
+function deployedAt() {
+	const moment = (lastFlight?.moments ?? []).find(([type]) => type === 'RECOVERY_DEVICE_DEPLOYMENT');
+	return moment ? moment[1] : null;
 }
 
 /** Draws the component tree as a flat list indented by depth. */
@@ -783,7 +816,8 @@ function addCentreMarkers() {
 		return;
 	}
 	for (const child of [...model.children]) {
-		if (child.userData.marker) {
+		// Купол парашюта — не метка: его ставит addChute, и чистить метки надо так, чтобы его не трогать.
+		if (child.userData.marker && !child.userData.chute) {
 			model.remove(child);
 			child.geometry.dispose();
 			child.material.dispose();
@@ -1459,6 +1493,7 @@ let flightSpan = 0;
 let flightUnits = 1;
 /** Путь пролёта целиком и его пролетевшая часть; обе лежат в мире пролёта в одних координатах. */
 let flightTrail = null;
+let flightChute = null;
 let flightFlown = null;
 /** Orbit the page had before the flight view took it over, so that switching off gives it back. */
 let orbitBeforeFlight = null;
@@ -1536,7 +1571,7 @@ function placeStages() {
 	// положение обнулять нельзя.
 	const falling = [];
 	for (const piece of model.children) {
-		if (piece.userData.marker) {
+		if (piece.userData.marker || piece.userData.chute) {
 			continue;
 		}
 		const stage = piece.userData.stage ?? 0;
@@ -1558,6 +1593,14 @@ function placeStages() {
 	sceneEl.dataset.stages = falling.length
 		? falling.map((entry) => `«${entry.name}» отстала на ${(entry.lag / (flightUnits || 1)).toFixed(0)} м (${entry.lag.toFixed(1)} ед кадра) с ${entry.moment.toFixed(1)} с`).join(' · ')
 		: separations.length ? 'разделений ждём' : 'ступеней нет';
+	// Купол раскрывается с той секунды, которую назвал расчёт, и только в пролёте в 3D: в обычном виде
+	// модели купол только запутал бы, там человек смотрит на геометрию, а не на полёт.
+	const opened = deployedAt();
+	if (flightChute) {
+		flightChute.visible = flightWorld.visible && opened !== null && flightCursor >= opened;
+	}
+	sceneEl.dataset.chute = opened === null ? 'раскрытия не было'
+		: (flightChute?.visible ? 'раскрыт с ' : 'ждёт ') + opened.toFixed(1) + ' с';
 }
 
 /**

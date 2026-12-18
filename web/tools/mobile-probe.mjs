@@ -142,7 +142,9 @@ const expression = `(() => {
 				+ ' || метки ' + (document.getElementById('scene').dataset.markers || 'нет')
 				// Отделившаяся ступень: по этой строке видно, что пролёт знает, какая ступень и когда
 				// отцепилась, а не рисует ракету склеенной до самой земли.
-				+ ' || ступени ' + (document.getElementById('scene').dataset.stages || 'нет'),
+				+ ' || ступени ' + (document.getElementById('scene').dataset.stages || 'нет')
+				// Купол: раскрыт ли уже в этом моменте пролёта — по той же секунде, что у события.
+				+ ' || купол ' + (document.getElementById('scene').dataset.chute || 'нет'),
 			// Выгрузка пролёта: число строк в ряду и что дала последняя кнопка — файл из тех же точек.
 			csv: document.getElementById('flycsv').dataset.rows + ' строк · '
 				+ (document.getElementById('flycsv').dataset.exported ?? 'не выгружено')
