@@ -27,6 +27,8 @@ const flySpeed = document.getElementById('flyspeed');
 const flyReadout = document.getElementById('flyreadout');
 /** Переключатель пролёта в 3D: рядом с линейкой времени, потому что управляет тем же моментом. */
 const fly3dEl = document.getElementById('fly3d');
+/** Кнопка выгрузки пролёта: ряд пролёта тот же, что рисует график, поэтому и выгружает он картинку графика. */
+const flyCsv = document.getElementById('flycsv');
 
 /**
  * Идентификатор окна. Сервер держит открытый дизайн отдельно для каждого окна, и это переживает
@@ -1213,6 +1215,10 @@ function setupFlightPlayer(flight) {
 	flyRange.value = '0';
 	flyRange.disabled = !hasSeries;
 	flyButton.disabled = !hasSeries;
+	flyCsv.disabled = !hasSeries;
+	// Число строк выгрузки читается щупом: кнопка при ряде из двухсот точек и пустом файле означала бы,
+	// что ряд до выгрузки не доходит, и заметить это иначе нечем.
+	flyCsv.dataset.rows = String(flight?.series?.length ?? 0);
 	flyReadout.textContent = hasSeries ? 'пролёт: 0 с' : 'пролёт: данных нет';
 }
 
@@ -1264,6 +1270,35 @@ function showFlightTime() {
 		+ (event ? ` · ${event}` : '');
 	// Линейка и 3D двигаются одним движением: readout и мир пролёта читают один и тот же момент.
 	placeFlightWorld();
+}
+
+/**
+ * Пролёт в CSV теми же колонками, что рисуют график: ряд пролёта — тот же, что и кривая, поэтому
+ * выгруженные числа сверяются с картинкой без второй пересчётной цепочки. Разделитель — точка с
+ * запятой, десятильный знак — запятая: файл открывают в Excel русской локали, где от CSV с запятыми
+ * колонки склеиваются в одну.
+ */
+function flightCsv(flight) {
+	const rows = ['время, с;высота, м;скорость, м/с;снос, м'];
+	for (const sample of flight?.series ?? []) {
+		rows.push([sample[0], sample[1], sample[2], sample[3] ?? 0]
+			.map((value) => String(value).replace('.', ',')).join(';'));
+	}
+	return rows.join('\n') + '\n';
+}
+
+/** Выгружает пролёт файлом: имя берёт у ветви, чей это пролёт, чтобы скачанных не пришлось различать. */
+function downloadFlightCsv() {
+	const text = flightCsv(lastFlight);
+	const link = document.createElement('a');
+	link.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+	link.download = `пролёт ${lastFlight?.branchName || 'rocket'}.csv`;
+	link.click();
+	flyCsv.dataset.exported = `${text.split('\n').length} строк · ${text.length} байт`;
+	// Ссылка живёт в вкладки браузера, а не в странице: снимать адрес сразу после клика — значит
+	// в одном браузере получить пустую выгрузку.
+	setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+	return text;
 }
 
 function startFlight() {
@@ -2336,6 +2371,7 @@ async function main() {
 	// Пролёт в 3D включается той же линейкой, что и график: галка меняет только то, чем линейка
 	// управляет, — где показать ракету.
 	fly3dEl?.addEventListener('change', applyFlightView);
+	flyCsv?.addEventListener('click', downloadFlightCsv);
 	seeThroughEl.addEventListener('change', applySeeThrough);
 	applySeeThrough();
 

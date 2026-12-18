@@ -139,6 +139,10 @@ const expression = `(() => {
 				+ ' || 3D ' + (document.getElementById('scene').dataset.flight || 'нет')
 				+ ' · высота ' + (document.getElementById('flyreadout').dataset.height ?? '—')
 				+ ' м · наклон ' + (document.getElementById('flyreadout').dataset.tilt ?? '—') + '°',
+			// Выгрузка пролёта: число строк в ряду и что дала последняя кнопка — файл из тех же точек.
+			csv: document.getElementById('flycsv').dataset.rows + ' строк · '
+				+ (document.getElementById('flycsv').dataset.exported ?? 'не выгружено')
+				+ (document.getElementById('flycsv').disabled ? ' · выключена' : ''),
 			// Список симуляций читается как таблица: сколько строк, какая выбрана и какие числа в ней
 			// сидят — по ним видно, что выбор строки действительно меняет пролёт, а не подсветку.
 			sims: Array.from(document.querySelectorAll('#sims tbody tr')).map((row, index) =>
@@ -349,6 +353,25 @@ if (play) {
 	console.log(`в полёте: ${playing.flightplay}`);
 	await send('Runtime.evaluate', { returnByValue: true,
 		expression: `document.getElementById('fly').click()` });
+}
+
+// Пятнадцатый аргумент — «csv»: нажать кнопку выгрузки, как её нажимает палец, и прочитать, что
+// выгрузилось. Скачанный файл headless Chrome уносит в свой каталог, поэтому проверяется текст,
+// который страница ему отдала.
+const csv = dash(process.argv[15]);
+if (csv) {
+	const clicked = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+		const button = document.getElementById('flycsv');
+		if (!button || button.disabled) {
+			return 'кнопка CSV недоступна';
+		}
+		button.click();
+		return 'нажал CSV';
+	})()` });
+	console.log(clicked.result.value);
+	await new Promise((done) => setTimeout(done, 800));
+	const built = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
+	console.log(`выгрузка: ${built.csv}`);
 }
 
 // A screenshot through the same emulation, because the numbers say nothing about what a person sees.
