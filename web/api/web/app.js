@@ -4,7 +4,12 @@ const statusEl = document.getElementById('status');
 const inputEl = document.getElementById('file');
 const uploadEl = document.getElementById('upload');
 const loadButton = document.getElementById('load');
+const controlsEl = document.getElementById('controls');
+const statsEl = document.getElementById('stats');
 const sceneEl = document.getElementById('scene');
+
+/** Last answer from /api/stats or /api/param: dimensions the server allows to edit, plus the numbers. */
+let report = null;
 
 function setStatus(text, isError = false) {
 	statusEl.textContent = text;
@@ -79,7 +84,7 @@ function parseMesh(buffer) {
 	}
 	// A short read here means the server and this parser disagree about the body layout.
 	if (view.byteLength !== offset) {
-		throw new Error(`length ${view.byteLength}, expected ${offset}`);
+		throw new Error(`длина ответа ${view.byteLength}, ожидалось ${offset}`);
 	}
 
 	return { vertexCount, indexCount, boundsMin, boundsMax, positions, normals, indices };
@@ -121,24 +126,117 @@ function applyMesh(data) {
 	applyTransform();
 }
 
-async function loadMesh(path) {
+async function fetchMesh(path) {
+	// A picked file wins over the text field: the browser cannot know server paths.
+	const picked = uploadEl.files[0];
+	const response = picked
+		? await fetch('/api/mesh', { method: 'POST', body: picked })
+		: await fetch(path ? `/api/mesh?file=${encodeURIComponent(path)}` : '/api/mesh');
+	if (!response.ok) {
+		throw new Error(await response.text());
+	}
+	return parseMesh(await response.arrayBuffer());
+}
+
+async function fetchReport() {
+	const response = await fetch('/api/stats');
+	if (!response.ok) {
+		throw new Error(await response.text());
+	}
+	return response.json();
+}
+
+function millimeters(value) {
+	return value === null || value === undefined ? '—' : `${Math.round(value * 1000)} мм`;
+}
+
+function statItem(caption, value, isBad = false) {
+	const item = document.createElement('span');
+	item.append(caption + ' ');
+	const number = document.createElement('b');
+	number.textContent = value;
+	if (isBad) {
+		number.classList.add('bad');
+	}
+	item.append(number);
+	return item;
+}
+
+function renderStats(answer) {
+	statsEl.textContent = '';
+	const stats = answer.stats;
+	statsEl.append(
+		statItem('масса', `${stats.massKg.toFixed(3)} кг`),
+		statItem('CG', millimeters(stats.cgX)),
+		statItem('CP', millimeters(stats.cpX)),
+		statItem('запас', `${millimeters(stats.stabilityMarginM)} · ${stats.stabilityMarginCalibers.toFixed(2)} калибра`,
+			!stats.stable),
+		statItem('калибр', millimeters(stats.caliberM)));
+}
+
+function renderControls(dimensions) {
+	controlsEl.textContent = '';
+	for (const dimension of dimensions) {
+		const label = document.createElement('label');
+		const range = document.createElement('input');
+		range.type = 'range';
+		range.min = dimension.min;
+		range.max = dimension.max;
+		range.step = (dimension.max - dimension.min) / 200;
+		range.value = dimension.value;
+
+		const caption = document.createElement('span');
+		const showValue = () => {
+			caption.textContent = `${dimension.label} (${dimension.component}): ${Math.round(range.valueAsNumber * 1000)} мм`;
+		};
+		showValue();
+
+		range.addEventListener('input', showValue);
+		range.addEventListener('change', () => applyParam(dimension.name, range.valueAsNumber));
+
+		label.append(range, caption);
+		controlsEl.append(label);
+	}
+}
+
+/** Changes one dimension on the server and redraws everything that depends on it. */
+async function applyParam(name, value) {
+	const started = performance.now();
+	try {
+		const response = await fetch(`/api/param?name=${encodeURIComponent(name)}&value=${value}`,
+			{ method: 'POST' });
+		if (!response.ok) {
+			setStatus(await response.text(), true);
+			return;
+		}
+		report = await response.json();
+		const statsMillis = Math.round(performance.now() - started);
+
+		renderStats(report);
+		renderControls(report.dimensions);
+		const data = await fetchMesh();
+		applyMesh(data);
+		setStatus(`${data.vertexCount} вершин / ${data.indexCount / 3} треугольников · `
+			+ `статика ${statsMillis} мс · всего ${Math.round(performance.now() - started)} мс`);
+	} catch (error) {
+		setStatus(`ошибка: ${error.message}`, true);
+	}
+}
+
+async function loadModel(path) {
 	loadButton.disabled = true;
 	setStatus('загрузка…');
 	try {
-		// A picked file wins over the text field: the browser cannot know server paths.
-		const picked = uploadEl.files[0];
-		const response = picked
-			? await fetch('/api/mesh', { method: 'POST', body: picked })
-			: await fetch(path ? `/api/mesh?file=${encodeURIComponent(path)}` : '/api/mesh');
-		if (!response.ok) {
-			const text = await response.text();
-			setStatus(text || `HTTP ${response.status}`, true);
-			return;
-		}
-		const data = parseMesh(await response.arrayBuffer());
+		const started = performance.now();
+		const source = uploadEl.files[0] ? uploadEl.files[0].name : (path || 'путь по умолчанию');
+		const data = await fetchMesh(path);
 		applyMesh(data);
-		setStatus(`${data.vertexCount} вершин / ${data.indexCount / 3} треугольников · `
-			+ `${picked ? picked.name : (path || 'путь по умолчанию')}`);
+
+		report = await fetchReport();
+		renderControls(report.dimensions);
+		renderStats(report);
+		setStatus(`${data.vertexCount} вершин / ${data.indexCount / 3} треугольников · ${source} · `
+			+ `${Math.round(performance.now() - started)} мс`);
 	} catch (error) {
 		setStatus(`ошибка: ${error.message}`, true);
 	} finally {
@@ -153,6 +251,22 @@ async function defaultPath() {
 		return match ? match[1].trim() : '';
 	} catch (error) {
 		return '';
+	}
+}
+
+/**
+ * Dimension names in the page URL are applied after loading, so a modified design is a link too:
+ * {@code ?bodyTubeLength=1.5&finSpan=0.2}.
+ */
+async function applyUrlDimensions(query) {
+	if (!report) {
+		return;
+	}
+	for (const dimension of report.dimensions) {
+		const value = query.get(dimension.name);
+		if (value !== null) {
+			await applyParam(dimension.name, Number(value));
+		}
 	}
 }
 
@@ -189,13 +303,14 @@ async function main() {
 		applyTransform();
 	}, { passive: false });
 
-	loadButton.addEventListener('click', () => loadMesh(inputEl.value.trim()));
-	uploadEl.addEventListener('change', () => loadMesh(inputEl.value.trim()));
+	const query = new URLSearchParams(window.location.search);
+	loadButton.addEventListener('click', () => loadModel(inputEl.value.trim()));
+	uploadEl.addEventListener('change', () => loadModel(inputEl.value.trim()));
 
 	// A ?file= in the page URL makes a rendered design a shareable link.
-	const urlFile = new URLSearchParams(window.location.search).get('file');
-	inputEl.value = urlFile || await defaultPath();
-	await loadMesh(inputEl.value);
+	inputEl.value = query.get('file') || await defaultPath();
+	await loadModel(inputEl.value);
+	await applyUrlDimensions(query);
 
 	(function loop() {
 		requestAnimationFrame(loop);

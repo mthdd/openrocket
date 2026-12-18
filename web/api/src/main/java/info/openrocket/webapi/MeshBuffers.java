@@ -1,8 +1,7 @@
 package info.openrocket.webapi;
 
-import info.openrocket.core.document.OpenRocketDocument;
-import info.openrocket.core.file.GeneralRocketLoader;
 import info.openrocket.core.rocketcomponent.Rocket;
+import info.openrocket.core.rocketcomponent.RocketComponent;
 import info.openrocket.swing.gui.figure3d.geometry.IntList;
 import info.openrocket.swing.gui.figure3d.geometry.Mesh;
 import info.openrocket.swing.gui.figure3d.geometry.RocketMeshBuilder;
@@ -11,6 +10,10 @@ import info.openrocket.swing.gui.figure3d.geometry.Vertex;
 import info.openrocket.swing.gui.figure3d.scene.properties.RenderingConfiguration;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 
 /**
  * Triangle data of a design flattened into typed arrays, ready to hand to WebGL.
@@ -23,18 +26,32 @@ import org.joml.Vector3f;
  */
 public record MeshBuffers(float[] positions, float[] normals, int[] indices, float[] boundsMin, float[] boundsMax) {
 
+	private static final Comparator<RocketSceneSnapshot.ComponentInstance> BY_TREE_POSITION =
+			Comparator.comparing(instance -> treePosition(instance.component()));
+
+	private static final Comparator<RocketSceneSnapshot.MotorInstance> BY_MOUNT_TREE_POSITION =
+			Comparator.comparing(instance -> treePosition(instance.mountForSelectionGrouping()));
+
 	public static MeshBuffers from(Rocket rocket) {
 		RocketSceneSnapshot snapshot = RocketMeshBuilder.buildSnapshot(rocket, new RenderingConfiguration());
+
+		// The snapshot hands out instances in hash-map order, which for the same file differs between
+		// loads; without this the byte sequence of an unchanged design is not reproducible.
+		List<RocketSceneSnapshot.ComponentInstance> components =
+				new ArrayList<>(snapshot.getComponentInstances());
+		List<RocketSceneSnapshot.MotorInstance> motors = new ArrayList<>(snapshot.getMotorInstances());
+		components.sort(BY_TREE_POSITION);
+		motors.sort(BY_MOUNT_TREE_POSITION);
 
 		Vector3f min = new Vector3f(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY);
 		Vector3f max = new Vector3f(Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY);
 		int vertexCount = 0;
 		int indexCount = 0;
-		for (RocketSceneSnapshot.ComponentInstance instance : snapshot.getComponentInstances()) {
+		for (RocketSceneSnapshot.ComponentInstance instance : components) {
 			vertexCount += instance.mesh().getVertices().size();
 			indexCount += instance.mesh().getIndices().size();
 		}
-		for (RocketSceneSnapshot.MotorInstance instance : snapshot.getMotorInstances()) {
+		for (RocketSceneSnapshot.MotorInstance instance : motors) {
 			vertexCount += instance.motorMesh().getVertices().size();
 			indexCount += instance.motorMesh().getIndices().size();
 		}
@@ -45,12 +62,12 @@ public record MeshBuffers(float[] positions, float[] normals, int[] indices, flo
 		int vertexOffset = 0;
 		int indexOffset = 0;
 
-		for (RocketSceneSnapshot.ComponentInstance instance : snapshot.getComponentInstances()) {
+		for (RocketSceneSnapshot.ComponentInstance instance : components) {
 			vertexOffset = append(positions, normals, indices, vertexOffset, indexOffset, instance.mesh(),
 					instance.modelMatrix(), min, max);
 			indexOffset += instance.mesh().getIndices().size();
 		}
-		for (RocketSceneSnapshot.MotorInstance instance : snapshot.getMotorInstances()) {
+		for (RocketSceneSnapshot.MotorInstance instance : motors) {
 			vertexOffset = append(positions, normals, indices, vertexOffset, indexOffset, instance.motorMesh(),
 					instance.modelMatrix(), min, max);
 			indexOffset += instance.motorMesh().getIndices().size();
@@ -87,5 +104,23 @@ public record MeshBuffers(float[] positions, float[] normals, int[] indices, flo
 			indices[cursor++] = baseVertex + meshIndices.get(i);
 		}
 		return vertexOffset;
+	}
+
+	/**
+	 * Child indices from the root down, so components are ordered the way the tree is read rather
+	 * than by their GUIDs, which a file may not carry and which therefore change on every load.
+	 */
+	private static String treePosition(RocketComponent component) {
+		List<RocketComponent> chain = new ArrayList<>();
+		for (RocketComponent current = component; current != null; current = current.getParent()) {
+			chain.add(current);
+		}
+
+		StringBuilder position = new StringBuilder();
+		for (int i = chain.size() - 1; i > 0; i--) {
+			// Padded so that a tenth child does not sort before a second one.
+			position.append(String.format(java.util.Locale.US, "%03d.", chain.get(i).getChildPosition(chain.get(i - 1))));
+		}
+		return position.append(component.getName()).toString();
 	}
 }

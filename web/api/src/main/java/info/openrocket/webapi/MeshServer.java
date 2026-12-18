@@ -2,9 +2,6 @@ package info.openrocket.webapi;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import info.openrocket.core.document.OpenRocketDocument;
-import info.openrocket.core.file.GeneralRocketLoader;
-import info.openrocket.core.rocketcomponent.Rocket;
 import info.openrocket.core.startup.OpenRocketCore;
 
 import java.io.IOException;
@@ -20,7 +17,10 @@ import java.util.concurrent.Executors;
 
 /**
  * Serves the triangle data of a design plus the debug page, on the JDK's built-in HTTP server:
- * {@code /} for the page, {@code /api/mesh} for the geometry, {@code /api/health} for diagnostics.
+ * {@code /} for the page, {@code /api/mesh} for the geometry, {@code /api/stats} for the static
+ * numbers together with the dimensions that can be edited, {@code /api/param} to change one of them,
+ * and {@code /api/health} for diagnostics. The design stays open in memory between requests, so a
+ * dimension change does not reload the file.
  *
  * <p>The mesh body is big-endian and fixed-layout, so the client needs no JSON parsing for the
  * coordinates: {@code "ORM1"}, int32 vertexCount, int32 indexCount, float32 boundsMin[3],
@@ -34,6 +34,7 @@ public final class MeshServer {
 	private static final int DEFAULT_PORT = 8081;
 
 	private final Path webRoot;
+	private final DesignSession session = new DesignSession();
 
 	private MeshServer(Path webRoot) {
 		this.webRoot = webRoot.toAbsolutePath();
@@ -54,6 +55,8 @@ public final class MeshServer {
 		MeshServer server = new MeshServer(webRoot);
 		HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
 		http.createContext("/api/mesh", exchange -> server.handleMesh(exchange, defaultInput));
+		http.createContext("/api/stats", exchange -> server.handleStats(exchange, defaultInput));
+		http.createContext("/api/param", exchange -> server.handleParam(exchange, defaultInput));
 		http.createContext("/api/health", exchange -> server.handleText(exchange, server.health(defaultInput)));
 		http.createContext("/", server::handleStatic);
 		http.setExecutor(Executors.newFixedThreadPool(2));
@@ -80,9 +83,12 @@ public final class MeshServer {
 			return;
 		}
 
-		Path input = upload == null ? resolveInput(queryParam(exchange), defaultInput) : null;
-		if (input != null && !Files.isReadable(input)) {
-			sendText(exchange, 404, "input not readable: " + input.toAbsolutePath());
+		Map<String, String> query = parseQuery(queryParam(exchange));
+		String fileParam = query.get("file");
+		boolean namesFile = fileParam != null && !fileParam.isBlank();
+		Path requested = namesFile ? Path.of(fileParam).toAbsolutePath() : defaultInput;
+		if (upload == null && namesFile && !Files.isReadable(requested)) {
+			sendText(exchange, 404, "input not readable: " + requested.toAbsolutePath());
 			return;
 		}
 
@@ -92,12 +98,12 @@ public final class MeshServer {
 				// The loader wants a file with an .ork suffix, not a stream.
 				temp = Files.createTempFile("openrocket-upload-", ".ork");
 				Files.write(temp, upload);
-				input = temp;
+				session.open(temp);
+			} else if (namesFile || !session.isOpen()) {
+				session.open(requested);
 			}
 
-			OpenRocketDocument document = new GeneralRocketLoader(input.toFile()).load();
-			Rocket rocket = document.getRocket();
-			MeshBuffers buffers = MeshBuffers.from(rocket);
+			MeshBuffers buffers = session.mesh();
 
 			exchange.getResponseHeaders().set("Cache-Control", "no-store");
 			exchange.getResponseHeaders().set("X-Mesh-Vertices", String.valueOf(buffers.positions().length / 3));
@@ -116,6 +122,60 @@ public final class MeshServer {
 				Files.deleteIfExists(temp);
 			}
 		}
+	}
+
+	/**
+	 * Static numbers of the open design plus the dimensions the harness can edit, which is what the
+	 * page needs in order to redraw both the table and the sliders.
+	 */
+	private void handleStats(HttpExchange exchange, Path defaultInput) throws IOException {
+		try {
+			if (!session.isOpen()) {
+				session.open(defaultInput);
+			}
+			sendJson(exchange, 200, report(session.stats()));
+		} catch (Exception e) {
+			sendText(exchange, 400, "stats failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+		}
+	}
+
+	/**
+	 * Changes one dimension of the open design and answers with the same body as {@code /api/stats},
+	 * so that the client refreshes the numbers and the slider labels from a single response.
+	 */
+	private void handleParam(HttpExchange exchange, Path defaultInput) throws IOException {
+		Map<String, String> query = parseQuery(queryParam(exchange));
+		String name = query.get("name");
+		String text = query.get("value");
+		if (name == null || name.isBlank() || text == null || text.isBlank()) {
+			sendText(exchange, 400, "name and value are required");
+			return;
+		}
+
+		double value;
+		try {
+			value = Double.parseDouble(text);
+		} catch (NumberFormatException e) {
+			sendText(exchange, 400, "value is not a number: " + text);
+			return;
+		}
+
+		try {
+			if (!session.isOpen()) {
+				session.open(defaultInput);
+			}
+			if (!session.setDimension(name, value)) {
+				sendText(exchange, 404, "no dimension named: " + name);
+				return;
+			}
+			sendJson(exchange, 200, report(session.stats()));
+		} catch (Exception e) {
+			sendText(exchange, 400, "param failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+		}
+	}
+
+	private String report(ModelStats stats) {
+		return "{\"dimensions\":" + session.dimensionsJson() + ",\"stats\":" + stats.toJson() + "}";
 	}
 
 	private void handleStatic(HttpExchange exchange) throws IOException {
@@ -153,13 +213,25 @@ public final class MeshServer {
 		}
 	}
 
+	private static void sendJson(HttpExchange exchange, int status, String body) throws IOException {
+		byte[] content = body.getBytes(StandardCharsets.UTF_8);
+		exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+		exchange.getResponseHeaders().set("Cache-Control", "no-store");
+		exchange.sendResponseHeaders(status, content.length);
+		try (OutputStream out = exchange.getResponseBody()) {
+			out.write(content);
+		}
+	}
+
 	private static long bodyLength(MeshBuffers buffers) {
 		return 4 + 4 + 4L + (long) buffers.positions().length * 2 * Integer.BYTES
 				+ (long) buffers.indices().length * Integer.BYTES + 6L * Float.BYTES;
 	}
 
 	private static void writeBody(OutputStream out, MeshBuffers buffers) throws IOException {
-		java.io.DataOutputStream data = new java.io.DataOutputStream(out);
+		// Buffered because each writeFloat would otherwise reach the socket on its own: without this,
+		// writing the body of a 5823-vertex design costs about half a second.
+		java.io.DataOutputStream data = new java.io.DataOutputStream(new java.io.BufferedOutputStream(out, 1 << 16));
 		data.write("ORM1".getBytes(StandardCharsets.US_ASCII));
 		data.writeInt(buffers.positions().length / 3);
 		data.writeInt(buffers.indices().length);
@@ -190,12 +262,6 @@ public final class MeshServer {
 			text.append(String.format(java.util.Locale.US, "%.4f,", value));
 		}
 		return text.toString();
-	}
-
-	private static Path resolveInput(String query, Path defaultInput) {
-		Map<String, String> params = parseQuery(query);
-		String file = params.get("file");
-		return Path.of((file == null || file.isBlank()) ? defaultInput.toString() : file).toAbsolutePath();
 	}
 
 	private static String queryParam(HttpExchange exchange) {
