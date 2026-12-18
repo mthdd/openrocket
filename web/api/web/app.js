@@ -267,6 +267,7 @@ function applyMesh(data, tree) {
 
 			const piece = new THREE.Mesh(geometry, baseMaterial);
 			piece.userData.id = part.id;
+			piece.userData.stage = part.stage ?? 0;
 			model.add(piece);
 		}
 	}
@@ -1489,7 +1490,11 @@ function buildFlightWorld(flight) {
 	// двадцать пикселей, и пролёт становится не видно.
 	flightSpan = Math.max(modelSpan, 1) * 8;
 	flightUnits = flightSpan / top;
-	const up = AXES[axialAxis];
+	// Верх пролёта — это сторона, куда смотрит нос: в данных сетки нос лежит у нулевой границы оси, а
+	// хвост и отстреливаемая ступень — у максимальной, так что «вверх» для земли, рельса и пути есть
+	// минус ось. Без этого ракета летела бы хвостом вперёд, а отделившаяся ступень уезжала бы вперёд,
+	// а не назад.
+	const up = AXES[axialAxis].clone().negate();
 	const side = AXES[FLIGHT_FRAMES[axialAxis].side];
 
 	// Сетка земли стоит перпендикулярно оси ракеты, а не перпендикулярно вертикали экрана: ось ракеты
@@ -1511,11 +1516,57 @@ function buildFlightWorld(flight) {
 }
 
 /**
+ * Уводит отделившуюся ступень назад вдоль оси ракеты. Номер ступени приходит с сервера вместе с
+ * деревом компонентов, а момент разделения — из событий полёта, поэтому ступень отстаёт ровно с той
+ * секунды, с какой её отцепило, а не с той, которую выбрала картинка. Отставание схематичное: оно
+ * растёт, как растёт отставание тормозящего в воздухе корпуса, и обрезано по половине видимого пролёта,
+ * чтобы ступень не ушла за кадр, где её всё равно не видно. Собственной траектории отделившейся ступени
+ * расчёт для основной ветви не даёт, поэтому здесь именно показатель, а не второй полёт.
+ */
+function placeStages() {
+	if (!model) {
+		return;
+	}
+	const separations = (lastFlight?.moments ?? [])
+		.filter(([type]) => type === 'STAGE_SEPARATION')
+		.map(([, time]) => time)
+		.sort((left, right) => left - right);
+	const up = AXES[axialAxis].clone().negate();
+	// Метки центра тяжести и центра давления — тоже дети модели, но их ставит addCentreMarkers, и их
+	// положение обнулять нельзя.
+	const falling = [];
+	for (const piece of model.children) {
+		if (piece.userData.marker) {
+			continue;
+		}
+		const stage = piece.userData.stage ?? 0;
+		const moment = stage >= 2 ? separations[stage - 2] : undefined;
+		const since = flightWorld.visible && moment !== undefined ? flightCursor - moment : -1;
+		// Предел отставания берётся в единицах кадра, а не в метрах полёта: за двадцать секунд корпус
+		// отстаёт на сотни метров и улетает за край экрана, где его не видно. Восьмая часть пролёта
+		// оставляет ступень рядом с ракетой, так что разделение читается глазом.
+		const lag = since >= 0
+			? Math.min(flightSpan / 8, (20 * since + 3 * since * since) * (flightUnits || 1))
+			: 0;
+		piece.position.copy(up).multiplyScalar(-lag);
+		if (lag > 0 && !falling.some((entry) => entry.stage === stage)) {
+			const row = parts.find((candidate) => candidate.stage === stage
+				&& (candidate.type === 'AxialStage' || candidate.type === 'ParallelStage'));
+			falling.push({ stage, name: row?.name ?? `ступень ${stage - 1}`, lag, moment });
+		}
+	}
+	sceneEl.dataset.stages = falling.length
+		? falling.map((entry) => `«${entry.name}» отстала на ${(entry.lag / (flightUnits || 1)).toFixed(0)} м (${entry.lag.toFixed(1)} ед кадра) с ${entry.moment.toFixed(1)} с`).join(' · ')
+		: separations.length ? 'разделений ждём' : 'ступеней нет';
+}
+
+/**
  * Ставит мир пролёта в момент линейки: земля и путь уезжают так, чтобы ракета осталась в центре, и
  * весь мир наклоняется в сторону, противоположную наклону ракеты. Наклон берётся из тех же точек ряда,
  * что рисуют график, поэтому 3D неспособен показать другой полёт, чем подписи под графиком.
  */
 function placeFlightWorld() {
+	placeStages();
 	if (!flightWorld.visible || !flightFlown || !lastFlight) {
 		return;
 	}
@@ -1525,7 +1576,7 @@ function placeFlightWorld() {
 	if (!at || !later) {
 		return;
 	}
-	const up = AXES[axialAxis];
+	const up = AXES[axialAxis].clone().negate();
 	const side = AXES[FLIGHT_FRAMES[axialAxis].side];
 	// Угол пути считается по шагу в полсекунды: точка ряда идёт через 0,3 с, и по соседним точкам угол
 	// скакал бы на каждом кадре. Отрицательную разность высот как раз надо оставить: это спуск, и
@@ -1750,7 +1801,7 @@ function drawTrajectory(flight) {
 	// одну шкалу за другую, а модель — на нарисованную, а не на настоящую.
 	trajectoryCaptionEl.textContent = curveNames.join(' · ')
 		+ (flightWorld.visible
-			? ' · пролёт в 3D: весь пролёт вписан в 8 длин ракеты, модель приближена втрое'
+			? ' · пролёт в 3D: весь пролёт вписан в 8 длин ракеты, модель приближена втрое, отделившаяся ступень отстаёт вдоль оси — это показатель, а не второй расчёт'
 			: '');
 }
 

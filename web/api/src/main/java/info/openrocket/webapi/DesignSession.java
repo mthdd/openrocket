@@ -5,6 +5,7 @@ import info.openrocket.core.document.Simulation;
 import info.openrocket.core.file.GeneralRocketLoader;
 import info.openrocket.core.file.GeneralRocketSaver;
 import info.openrocket.core.file.RocketLoadException;
+import info.openrocket.core.rocketcomponent.AxialStage;
 import info.openrocket.core.rocketcomponent.BodyTube;
 import info.openrocket.core.rocketcomponent.EllipticalFinSet;
 import info.openrocket.core.rocketcomponent.FlightConfiguration;
@@ -275,8 +276,8 @@ final class DesignSession {
 
 	/**
 	 * The component tree as a browser needs it to draw a list and to pick one component out of the
-	 * merged mesh: an identifier, a name, a type, the depth for indentation, and the slices of the vertex
-	 * and index buffers the component owns.
+	 * merged mesh: an identifier, a name, a type, the depth for indentation, which top-level stage owns
+	 * the component, and the slices of the vertex and index buffers the component owns.
 	 *
 	 * <p>A component may own several slices, because the renderer emits one instance per fin of a fin
 	 * set; a row therefore lists them all and the client highlights the whole set together.</p>
@@ -303,19 +304,28 @@ final class DesignSession {
 		}
 
 		List<String> rows = new ArrayList<>();
-		for (RocketComponent component : requireRocket()) {
+		Rocket rocket = requireRocket();
+		// Components walk the tree depth first, so the stage entered last owns every component that
+		// follows it until the next top-level stage begins. The sustainer comes first in the tree, so
+		// it is 1 and the stages that let go are 2, 3, …; 0 belongs to the rocket itself.
+		int stage = 0;
+		for (RocketComponent component : rocket) {
+			if (component.getParent() == rocket && component instanceof AxialStage) {
+				stage++;
+			}
 			String id = MeshBuffers.treeId(component);
-			rows.add(row(id, component.getName(), component.getClass().getSimpleName(),
+			rows.add(row(id, component.getName(), component.getClass().getSimpleName(), stage,
 					slicesByComponent.get(id)));
 			List<MeshBuffers.Part> motor = slicesByMotorMount.get(id);
 			if (motor != null) {
-				rows.add(row(id + MOTOR_SUFFIX, motor.get(0).name(), motor.get(0).type(), motor));
+				rows.add(row(id + MOTOR_SUFFIX, motor.get(0).name(), motor.get(0).type(), stage, motor));
 			}
 		}
 		return "[" + String.join(",", rows) + "]";
 	}
 
-	private static String row(String id, String name, String type, List<MeshBuffers.Part> slices) {
+	private static String row(String id, String name, String type, int stage,
+			List<MeshBuffers.Part> slices) {
 		StringBuilder ranges = new StringBuilder();
 		for (MeshBuffers.Part part : slices == null ? List.<MeshBuffers.Part>of() : slices) {
 			if (ranges.length() > 0) {
@@ -333,6 +343,7 @@ final class DesignSession {
 				+ ",\"name\":" + Json.string(name)
 				+ ",\"type\":" + Json.string(type)
 				+ ",\"depth\":" + depth
+				+ ",\"stage\":" + stage
 				+ ",\"slices\":[" + ranges + "]"
 				+ "}";
 	}
