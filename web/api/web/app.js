@@ -921,10 +921,15 @@ function renderSimulations(answer) {
 	duplicate.textContent = 'Ещё одна симуляция';
 	duplicate.title = 'копия выбранной строки с её условиями, чтобы сравнить две';
 	duplicate.addEventListener('click', duplicateSimulation);
+	const drop = document.createElement('button');
+	drop.type = 'button';
+	drop.textContent = 'Убрать симуляцию';
+	drop.title = 'удаляет выбранную строку; Ctrl+Z её вернёт';
+	drop.addEventListener('click', removeSimulation);
 	const note = document.createElement('span');
 	note.className = 'dim';
 	note.textContent = 'строка описывает свой пролёт; числа из файла остаются, пока строку не пересчитать здесь';
-	tools.append(duplicate, note);
+	tools.append(duplicate, drop, note);
 
 	simsEl.append(wrap, tools);
 	setUrlParam('sim', String(table.selected ?? 0));
@@ -960,6 +965,30 @@ async function duplicateSimulation() {
 		renderFlight(answer);
 		const row = answer.simulations.rows[answer.simulations.selected];
 		setStatus(`симуляция «${row.name}» · апогей ${fixed(answer.flight.apogeeM, 1)} м`
+			+ ` · расчёт ${answer.millis} мс · всего ${Math.round(performance.now() - started)} мс`);
+	} catch (error) {
+		setStatus(`ошибка: ${error.message}`, true);
+	}
+}
+
+/**
+ * Убирает выбранную строку. Ответ сервера — пролёт той строки, что заняла её место, поэтому таблица,
+ * график и адрес обновляются из одного ответа, а Ctrl+Z возвращает убранную строку с её же числами.
+ */
+async function removeSimulation() {
+	const started = performance.now();
+	setStatus('убираю симуляцию…');
+	try {
+		const response = await fetch('/api/simulations', { method: 'DELETE' });
+		const text = await response.text();
+		if (!response.ok) {
+			setStatus(text, true);
+			return;
+		}
+		const answer = JSON.parse(text);
+		renderFlight(answer);
+		const row = answer.simulations.rows[answer.simulations.selected];
+		setStatus(`убрана · строка «${row.name}» · апогей ${fixed(answer.flight.apogeeM, 1)} м`
 			+ ` · расчёт ${answer.millis} мс · всего ${Math.round(performance.now() - started)} мс`);
 	} catch (error) {
 		setStatus(`ошибка: ${error.message}`, true);

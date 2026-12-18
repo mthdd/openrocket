@@ -447,6 +447,8 @@ public final class MeshServer {
 	 * second row is a second set of conditions over the same airframe, so the two can be compared instead
 	 * of one of them being edited away. Duplicating flies the copy and answers with the body of
 	 * {@code /api/simulate}, so the new row arrives with its own numbers under it rather than empty.
+	 * A {@code DELETE} removes the selected row and answers the same way: the row that took its place is
+	 * flown, so the page has numbers to show for the removal too, and the undo stack holds both moves.
 	 */
 	private void handleSimulations(HttpExchange exchange, Path defaultInput) throws IOException {
 		DesignSession session = sessionFor(exchange);
@@ -457,6 +459,13 @@ public final class MeshServer {
 			String row = parseQuery(queryParam(exchange)).get("sim");
 			if (row != null && !session.selectSimulation(row)) {
 				sendText(exchange, 404, "no simulation row: " + row);
+				return;
+			}
+			if ("DELETE".equalsIgnoreCase(exchange.getRequestMethod())) {
+				// Убранная строка оставляет после себя пустую, если других не осталось, поэтому ответ
+				// тот же, что и на дублирование: пролёт строки, на которую переехала страница.
+				session.removeSimulation();
+				sendJson(exchange, 200, simulateBody(session));
 				return;
 			}
 			if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {

@@ -175,6 +175,30 @@ final class DesignSession {
 		return copy;
 	}
 
+	/**
+	 * Removes the selected simulation. A design is never left without one, the way the desktop keeps it:
+	 * the last row gives way to a fresh empty simulation, so the page always has a row to show and a
+	 * flight to recalculate rather than an empty table.
+	 *
+	 * @return the simulation the page looks at afterwards
+	 */
+	synchronized Simulation removeSimulation() {
+		Simulation victim = selectedSimulation();
+		undoPosition("удаление «" + victim.getName() + "»");
+		int index = document.getSimulationIndex(victim);
+		document.removeSimulation(victim);
+		List<Simulation> rest = document.getSimulations();
+		if (rest.isEmpty()) {
+			Simulation created = new Simulation(document, requireRocket());
+			created.setName(document.getNextSimulationName());
+			document.addSimulation(created);
+			simulationIndex = 0;
+			return created;
+		}
+		simulationIndex = Math.min(index, rest.size() - 1);
+		return rest.get(simulationIndex);
+	}
+
 	/** The simulation the page is looking at, kept inside the list the open design carries. */
 	private Simulation selectedSimulation() {
 		List<Simulation> simulations = document.getSimulations();
