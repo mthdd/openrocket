@@ -100,6 +100,8 @@ let model = null;
 let selectedId = null;
 /** Последняя сетка, сохранённая для 2D-схемы: она считает контур по тем же треугольникам, что и 3D. */
 let lastFigure = null;
+/** Последняя статика дизайна: по ней ставятся метки центра тяжести и центра давления на модели. */
+let lastStats = null;
 /** Сколько сценарных единиц в метре, по серверу (`X-Mesh-Scale`); нужно, чтобы поставить CG и CP. */
 let meshScale = 20;
 /**
@@ -300,6 +302,9 @@ function applyMesh(data, tree) {
 	pivot.add(model);
 	lastFigure = data;
 	buildFlightWorld(lastFlight);
+	// Новая сетка — новая модель, и метки центра тяжести с центром давления надо поставить заново:
+	// они дети модели, а модель собрана заново.
+	addCentreMarkers();
 	applySelection();
 	applyTransform();
 }
@@ -342,6 +347,11 @@ function selectPart(id) {
 function applySelection() {
 	if (model) {
 		for (const piece of model.children) {
+			// Метки центра тяжести и давления живут своими материалами: иначе подсветка выбора красила
+			// бы и их, и цвет перестал бы отличать CG от CP.
+			if (piece.userData.marker) {
+				continue;
+			}
 			piece.material = piece.userData.id === selectedId ? selectedMaterial : baseMaterial;
 		}
 	}
@@ -751,6 +761,7 @@ function statItem(caption, value, isBad = false) {
 function renderStats(answer) {
 	statsEl.textContent = '';
 	const stats = answer.stats;
+	lastStats = stats;
 	statsEl.append(
 		statItem('масса', `${stats.massKg.toFixed(3)} кг`),
 		statItem('CG', millimeters(stats.cgX)),
@@ -758,6 +769,52 @@ function renderStats(answer) {
 		statItem('запас', `${millimeters(stats.stabilityMarginM)} · ${stats.stabilityMarginCalibers.toFixed(2)} калибра`,
 			!stats.stable),
 		statItem('калибр', millimeters(stats.caliberM)));
+	addCentreMarkers();
+}
+
+/**
+ * Метки центра тяжести и центра давления на самой модели. Ядро отсчитывает их от среза ракеты вдоль её
+ * оси, поэтому крест встаёт туда же, куда его поставила бы 2D-схема, и подпись в строке статики с ним
+ * не расходится: и там и там одно и то же число из одного ответа.
+ */
+function addCentreMarkers() {
+	if (!model) {
+		return;
+	}
+	for (const child of [...model.children]) {
+		if (child.userData.marker) {
+			model.remove(child);
+			child.geometry.dispose();
+			child.material.dispose();
+		}
+	}
+	const cg = lastStats?.cgX;
+	const cp = lastStats?.cpX;
+	if (cg === null || cg === undefined || cp === null || cp === undefined) {
+		return;
+	}
+	const axial = AXES[axialAxis];
+	const armA = AXES[axialAxis === 0 ? 1 : 0];
+	const armB = AXES[axialAxis === 0 ? 2 : (axialAxis === 1 ? 2 : 1)];
+	// Крест в шесть сотых диагонали: меньше — не видно на модели в полёте, больше — закрывает саму ракету.
+	const size = Math.max(modelSpan * 0.06, 0.05);
+	const cross = (along, color) => {
+		const points = [];
+		for (const arm of [armA, armB]) {
+			const at = axial.clone().multiplyScalar(along * meshScale);
+			points.push(at.clone().addScaledVector(arm, -size), at.clone().addScaledVector(arm, size));
+		}
+		const marker = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points),
+			new THREE.LineBasicMaterial({ color }));
+		marker.userData.marker = true;
+		return marker;
+	};
+	// Тот же янтарь, что подписывает CG на схеме, и та же синева для CP: две картинки одного дизайна
+	// обязаны говорить одними цветами.
+	model.add(cross(cg, 0xffdca8), cross(cp, 0x7fb6d8));
+	// Щуп читает, куда встали метки: по этим двум числам видно, что они сходятся с подписями статики.
+	sceneEl.dataset.markers = `CG ${millimeters(cg)} · CP ${millimeters(cp)}`;
+	applySelection();
 }
 
 /** A number the page can print, including the answer's {@code null} for a value the core did not reach. */

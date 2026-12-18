@@ -138,7 +138,8 @@ const expression = `(() => {
 				// Пролёт в 3D: режим, сжатие высоты и куда встал ракета, — числа, а не картинка.
 				+ ' || 3D ' + (document.getElementById('scene').dataset.flight || 'нет')
 				+ ' · высота ' + (document.getElementById('flyreadout').dataset.height ?? '—')
-				+ ' м · наклон ' + (document.getElementById('flyreadout').dataset.tilt ?? '—') + '°',
+				+ ' м · наклон ' + (document.getElementById('flyreadout').dataset.tilt ?? '—') + '°'
+				+ ' || метки ' + (document.getElementById('scene').dataset.markers || 'нет'),
 			// Выгрузка пролёта: число строк в ряду и что дала последняя кнопка — файл из тех же точек.
 			csv: document.getElementById('flycsv').dataset.rows + ' строк · '
 				+ (document.getElementById('flycsv').dataset.exported ?? 'не выгружено')
