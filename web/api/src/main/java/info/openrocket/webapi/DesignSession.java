@@ -5,6 +5,8 @@ import info.openrocket.core.document.Simulation;
 import info.openrocket.core.file.GeneralRocketLoader;
 import info.openrocket.core.file.GeneralRocketSaver;
 import info.openrocket.core.file.RocketLoadException;
+import info.openrocket.core.logging.Warning;
+import info.openrocket.core.logging.WarningSet;
 import info.openrocket.core.rocketcomponent.AxialStage;
 import info.openrocket.core.rocketcomponent.BodyTube;
 import info.openrocket.core.rocketcomponent.EllipticalFinSet;
@@ -23,9 +25,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.DoubleConsumer;
 import java.util.function.DoubleSupplier;
 import java.util.regex.Matcher;
@@ -77,9 +81,15 @@ final class DesignSession {
 	 */
 	private int simulationIndex;
 
+	// На что ядро пожаловалось, когда читало файл: настолка показывает это окном предупреждений при
+	// открытии, и страница обязана показать то же самое, иначе дизайн открывается молча.
+	private List<String> loadWarnings = List.of();
+
 	synchronized void open(Path file) throws RocketLoadException {
-		document = new GeneralRocketLoader(file.toFile()).load();
+		GeneralRocketLoader loader = new GeneralRocketLoader(file.toFile());
+		document = loader.load();
 		source = file;
+		loadWarnings = openedWarnings(loader.getWarnings());
 		lastMesh = null;
 		simulationIndex = 0;
 		// A design that carries no simulation has nothing to list and nothing to fly, so it gets the one
@@ -98,6 +108,31 @@ final class DesignSession {
 
 	synchronized Path source() {
 		return source;
+	}
+
+	/**
+	 * На что ядро пожаловалось при чтении файла, его же словами. Повторы убираются: дизайн с десятью
+	 * одинаково плохими деталями говорит одно и то предложение десять раз, и страница показывала бы его
+	 * десять раз подряд.
+	 */
+	private static List<String> openedWarnings(WarningSet warnings) {
+		Set<String> texts = new LinkedHashSet<>();
+		for (List<Warning> group : List.of(warnings.getCriticalWarnings(),
+				warnings.getNormalWarnings(), warnings.getInformationalWarnings())) {
+			for (Warning warning : group) {
+				texts.add(warning.getMessageDescription());
+			}
+		}
+		return List.copyOf(texts);
+	}
+
+	/** Те же жалобы массивом JSON — страница показывает их в строке статики. */
+	synchronized String loadWarningsJson() {
+		List<String> escaped = new ArrayList<>(loadWarnings.size());
+		for (String warning : loadWarnings) {
+			escaped.add(Json.string(warning));
+		}
+		return "[" + String.join(",", escaped) + "]";
 	}
 
 	synchronized MeshBuffers mesh() {

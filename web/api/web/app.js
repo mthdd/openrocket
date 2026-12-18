@@ -803,6 +803,13 @@ function renderStats(answer) {
 		statItem('запас', `${millimeters(stats.stabilityMarginM)} · ${stats.stabilityMarginCalibers.toFixed(2)} калибра`,
 			!stats.stable),
 		statItem('калибр', millimeters(stats.caliberM)));
+	// На что ядро пожаловалось при чтении файла: у настолки для этого отдельное окно, здесь — строка
+	// статики. Текст берётся тот же, что у загрузчика, а не пересказан страницей.
+	if (answer.warnings?.length) {
+		const extra = answer.warnings.length > 2 ? ` · ещё ${answer.warnings.length - 2}` : '';
+		statsEl.append(statItem('при открытии',
+			answer.warnings.slice(0, 2).join(' · ') + extra, true));
+	}
 	addCentreMarkers();
 }
 
@@ -1844,7 +1851,7 @@ function drawTrajectory(flight) {
 	// одну шкалу за другую, а модель — на нарисованную, а не на настоящую.
 	trajectoryCaptionEl.textContent = curveNames.join(' · ')
 		+ (flightWorld.visible
-			? ' · пролёт в 3D: весь пролёт вписан в 8 длин ракеты, модель приближена втрое, отделившаяся ступень отстаёт вдоль оси — это показатель, а не второй расчёт'
+			? ' · пролёт в 3D: весь пролёт вписан в 8 длин ракеты, модель приближена втрое, отделившаяся ступень и купол показаны по секундам из событий расчёта — это показатель, а не второй расчёт'
 			: '');
 }
 

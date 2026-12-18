@@ -527,7 +527,10 @@ public final class MeshServer {
 
 	private String report(DesignSession session, ModelStats stats) {
 		return "{\"dimensions\":" + session.dimensionsJson() + ",\"stats\":" + stats.toJson()
-				+ ",\"undo\":" + session.undoJson() + "}";
+				+ ",\"undo\":" + session.undoJson()
+				// Жалобы ядра на прочитанный файл: у настолки для них отдельное окно, у страницы — строка
+				// статики, но текст тот же, из того же ответа загрузчика.
+				+ ",\"warnings\":" + session.loadWarningsJson() + "}";
 	}
 
 	/**

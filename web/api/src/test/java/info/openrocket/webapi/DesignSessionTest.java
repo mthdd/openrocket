@@ -34,6 +34,20 @@ class DesignSessionTest {
 	}
 
 	@Test
+	void loadComplaintsAreKeptForThePage() throws Exception {
+		DesignSession clean = new DesignSession();
+		clean.open(sample);
+		assertEquals("[]", clean.loadWarningsJson(), "the sample should open without complaints");
+
+		// Written by a newer desktop, so the core says it does not know the version and reads the file
+		// anyway. The page has to show that sentence, not open the design in silence.
+		DesignSession future = new DesignSession();
+		future.open(sample.resolveSibling("future-version.ork"));
+		assertTrue(future.loadWarningsJson().contains("Unsupported document version 99.99"),
+				"a file from a newer version must say so: " + future.loadWarningsJson());
+	}
+
+	@Test
 	void dimensionChangeMovesGeometryAndNumbers() throws Exception {
 		DesignSession session = new DesignSession();
 		session.open(sample);

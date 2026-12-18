@@ -84,6 +84,8 @@ const expression = `(() => {
 			// Статус читается целиком: суффиксы про формат и про чужие окна как раз влезают в конец строки,
 			// и срез в 60 символов их отрезал, оставляя иллюзию «а формат-то не показан».
 			status: document.getElementById('status').textContent.slice(0, 240),
+			// Строка статики целиком: в ней же теперь лежат предупреждения ядра о прочитанном файле.
+			stats: document.getElementById('stats').textContent.replace(/\s+/g, ' ').trim(),
 			controls: document.getElementById('controls').textContent.replace(/\s+/g, ' ').trim(),
 			// Значения полей, а не только подписи: "10" в поле после правки — это то, что осталось в ядре.
 			params: Array.from(document.querySelectorAll('#params label')).map((label) => {
