@@ -32,12 +32,17 @@ import java.util.List;
  * @param maxAccelerationG   highest total acceleration, in multiples of standard gravity
  * @param recoveryDeployed   whether a recovery device deployed during the flight
  * @param branchCount        number of flight branches, more than one when the design stages
+ * @param branchName         name of the branch the numbers describe; when the design stages, the core
+ *                           keeps flying the parent branch — the sustainer — and gives the separated
+ *                           stage its own, so the numbers are the rocket's own flight rather than the
+ *                           highest or the longest of both, and this says whose flight it is
  * @param warnings           what the engine itself complained about, in its own words and its own
  *                           language; they usually explain why a flight is shorter or lower than the
  *                           design looks like it should be
  */
 public record SimulationReport(double apogeeM, double timeToApogeeS, double maxVelocityMs, double flightTimeS,
-		double maxAccelerationG, boolean recoveryDeployed, int branchCount, List<String> warnings) {
+		double maxAccelerationG, boolean recoveryDeployed, int branchCount, String branchName,
+		List<String> warnings) {
 
 	/** Standard gravity, the divisor the desktop acceleration column is displayed in. */
 	private static final double STANDARD_GRAVITY = 9.80665;
@@ -64,7 +69,7 @@ public record SimulationReport(double apogeeM, double timeToApogeeS, double maxV
 		return new SimulationReport(data.getMaxAltitude(), data.getTimeToApogee(), data.getMaxVelocity(),
 				data.getFlightTime(), data.getMaxAcceleration() / STANDARD_GRAVITY,
 				branch.getFirstEvent(FlightEvent.Type.RECOVERY_DEVICE_DEPLOYMENT) != null,
-				data.getBranchCount(), List.copyOf(warnings));
+				data.getBranchCount(), branch.getName(), List.copyOf(warnings));
 	}
 
 	public String toJson() {
@@ -80,6 +85,7 @@ public record SimulationReport(double apogeeM, double timeToApogeeS, double maxV
 				+ ",\"maxAccelerationG\":" + Json.number(maxAccelerationG)
 				+ ",\"recoveryDeployed\":" + Json.bool(recoveryDeployed)
 				+ ",\"branches\":" + branchCount
+				+ ",\"branchName\":" + Json.string(branchName)
 				+ ",\"warnings\":[" + String.join(",", escaped) + "]"
 				+ "}";
 	}

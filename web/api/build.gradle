@@ -27,6 +27,8 @@ tasks.withType(Test).configureEach {
 	// The archive the web adapter wrote and the desktop application re-opened; the test comparing the
 	// reported numbers with the ones the desktop panel displays needs exactly that file.
 	systemProperty 'openrocket.desktopReferenceFile', rootProject.file('lvl 2 rocket design-web.ork').absolutePath
+	// A two-stage design, for the test that checks what a simulation answers when the trajectory branches.
+	systemProperty 'openrocket.twoStageFile', rootProject.file('TwoStageBasicImproved_EngineHolder.ork').absolutePath
 }
 
 // Writes build/web-api/mesh.obj from the sample design; pass --args to point at another file.

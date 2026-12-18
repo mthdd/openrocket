@@ -196,4 +196,31 @@ class DesignSessionTest {
 		assertEquals(first.apogeeM(), second.apogeeM(), 1e-9, "a pinned seed must repeat the flight");
 		assertEquals(first.flightTimeS(), second.flightTimeS(), 1e-9, "a pinned seed must repeat the timing");
 	}
+
+	/**
+	 * A staging design is what the single-stage numbers say nothing about: the core keeps flying the
+	 * parent branch — the sustainer — and gives the separated booster a branch of its own, whose own
+	 * apogee here is 144&nbsp;m against the sustainer's 305&nbsp;m. Mixing the two would be as wrong as
+	 * hiding one, so the answer names the branch it counted ({@code branchName}) next to the count
+	 * ({@code branches}), and this test holds both.
+	 */
+	@Test
+	void twoStageFlightNamesTheBranchItDescribes() throws Exception {
+		String path = System.getProperty("openrocket.twoStageFile");
+		Path twoStage = path == null ? null : Path.of(path);
+		Assumptions.assumeTrue(twoStage != null && Files.isReadable(twoStage), "two-stage design not present: " + path);
+
+		DesignSession session = new DesignSession();
+		session.open(twoStage);
+		SimulationReport flight = session.simulate();
+		System.out.println("two-stage flight " + flight);
+
+		assertEquals(2, flight.branchCount(), "the separated booster gets its own branch");
+		assertEquals("Sustainer", flight.branchName(), "the numbers must name the flight they describe");
+		assertTrue(flight.recoveryDeployed(), "this design carries a parachute, so recovery must deploy");
+		assertTrue(flight.warnings().isEmpty(), "a healthy design should fly without complaints: " + flight.warnings());
+		assertEquals(305.03, flight.apogeeM(), 1.0, "the sustainer's apogee, in the range two C6 stages give");
+		assertEquals(65.88, flight.flightTimeS(), 1.0, "the flight includes the descent under the parachute");
+		assertTrue(flight.flightTimeS() > flight.timeToApogeeS(), "the descent must outlast the climb");
+	}
 }

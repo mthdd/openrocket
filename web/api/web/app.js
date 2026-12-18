@@ -354,6 +354,15 @@ function renderFlight(answer) {
 		statItem('время', `${fixed(flight.flightTimeS, 2)} с`),
 		statItem('перегрузка', `${fixed(flight.maxAccelerationG, 1)} g`));
 
+	// A staging design flies several branches; the numbers above are the parent one — the sustainer —
+	// so say whose flight the person reading them is looking at.
+	if (flight.branches > 1) {
+		const caption = document.createElement('span');
+		caption.className = 'dim';
+		caption.textContent = `ветвей: ${flight.branches}, считаю по «${flight.branchName}»`;
+		flightEl.append(caption);
+	}
+
 	// What the engine complained about, in its own words. They usually explain the numbers above: a
 	// design with no recovery device stops being integrated shortly after burnout, so its "apogee" is
 	// the end of the trajectory rather than the top of a coast.
