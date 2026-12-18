@@ -28,7 +28,8 @@ import java.util.Set;
 public final class MeshReport {
 
 	/** Defaults assume the working directory of a Gradle task in this module. */
-	private static final String DEFAULT_INPUT = "../../lvl 2 rocket design.ork";
+	// The same tracked sample the tests open; the report runs with this module as its working directory.
+	private static final String DEFAULT_INPUT = "src/test/resources/lvl 2 rocket design.ork";
 	private static final String DEFAULT_OUTPUT = "build/web-api/mesh.obj";
 
 	/** World-space bounds in renderer scene units; divide by {@code RenderingConstants.WORLD_SCALE} for metres. */

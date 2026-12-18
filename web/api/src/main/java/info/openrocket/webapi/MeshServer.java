@@ -33,7 +33,8 @@ import java.util.concurrent.Executors;
  */
 public final class MeshServer {
 
-	private static final String DEFAULT_INPUT = "../../lvl 2 rocket design.ork";
+	// The same tracked sample the tests open; the server starts with this module as its working directory.
+	private static final String DEFAULT_INPUT = "src/test/resources/lvl 2 rocket design.ork";
 	private static final String DEFAULT_WEB_ROOT = "web";
 	private static final int DEFAULT_PORT = 8081;
 

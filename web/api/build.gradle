@@ -20,15 +20,30 @@ dependencies {
 	implementation 'org.joml:joml:1.10.9'
 }
 
-// The sample design is an untracked file at the repository root, so the test that uses it
-// skips rather than fails when the file is absent.
+// The sample designs are tracked here rather than left at the repository root, where a checkout
+// without them skipped every test of this module and still reported a green build.
+def webApiTestData = file('src/test/resources')
+def webApiSamples = [
+		'openrocket.sampleFile'           : 'lvl 2 rocket design.ork',
+		// The archive the web adapter wrote and the desktop application re-opened; the test comparing the
+		// reported numbers with the ones the desktop panel displays needs exactly that file.
+		'openrocket.desktopReferenceFile' : 'lvl 2 rocket design-web.ork',
+		// A two-stage design, for the test that checks what a simulation answers when the trajectory branches.
+		'openrocket.twoStageFile'         : 'TwoStageBasicImproved_EngineHolder.ork',
+]
+
 tasks.withType(Test).configureEach {
-	systemProperty 'openrocket.sampleFile', rootProject.file('lvl 2 rocket design.ork').absolutePath
-	// The archive the web adapter wrote and the desktop application re-opened; the test comparing the
-	// reported numbers with the ones the desktop panel displays needs exactly that file.
-	systemProperty 'openrocket.desktopReferenceFile', rootProject.file('lvl 2 rocket design-web.ork').absolutePath
-	// A two-stage design, for the test that checks what a simulation answers when the trajectory branches.
-	systemProperty 'openrocket.twoStageFile', rootProject.file('TwoStageBasicImproved_EngineHolder.ork').absolutePath
+	webApiSamples.each { name, fileName ->
+		systemProperty name, new File(webApiTestData, fileName).absolutePath
+	}
+	// The tests skip when a design is absent, so a runner that lost one would still look green.
+	// A checkout is either complete or broken; say so instead of staying quiet.
+	doFirst {
+		def missing = webApiSamples.values().findAll { !new File(webApiTestData, it).isFile() }
+		if (missing) {
+			throw new GradleException("Missing :web-api test fixtures in ${webApiTestData}: ${missing.join(', ')}")
+		}
+	}
 }
 
 // Writes build/web-api/mesh.obj from the sample design; pass --args to point at another file.
