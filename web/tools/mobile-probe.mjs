@@ -11,6 +11,10 @@ const width = Number(process.argv[3] || 430);
 const height = Number(process.argv[4] || 940);
 const port = 9333;
 
+// Место пропущенного аргумента пишется как "-": иначе он остаётся правдивым значением, и ветка
+// срабатывает на нём — как сработала ветка дизайна на поиске имени, содержащего дефис.
+const dash = (value) => (value === '-' ? '' : value);
+
 import { spawn } from 'node:child_process';
 
 const browser = spawn(chrome, ['--headless=new', '--disable-gpu', '--hide-scrollbars',
@@ -79,7 +83,7 @@ const expression = `(() => {
 			address: window.location.search,
 			// Статус читается целиком: суффиксы про формат и про чужие окна как раз влезают в конец строки,
 			// и срез в 60 символов их отрезал, оставляя иллюзию «а формат-то не показан».
-			status: document.getElementById('status').textContent.slice(0, 160),
+			status: document.getElementById('status').textContent.slice(0, 240),
 			controls: document.getElementById('controls').textContent.replace(/\s+/g, ' ').trim(),
 			// Значения полей, а не только подписи: "10" в поле после правки — это то, что осталось в ядре.
 			params: Array.from(document.querySelectorAll('#params label')).map((label) => {
@@ -120,9 +124,17 @@ const expression = `(() => {
 				+ '(' + (document.getElementById('undo').title || '—') + ') вернуть='
 				+ (document.getElementById('redo').disabled ? 'нет' : 'да'),
 			// Список дизайнов: сколько их сервер предложил и какой из них помечен открытым.
-			examples: (document.getElementById('examples').options.length - 1) + ' опций, выбрано '
+			examples: (document.getElementById('examples').options.length - 1) + ' опций, поле '
+				+ document.getElementById('file').value.length + ' симв, выбрано '
 				+ (document.getElementById('examples').value ?
 					document.getElementById('examples').value.split(/[\\/]/).pop() : 'ничего'),
+			// Линейка пролёта: что она показывает, до какого времени её можно двигать и как подписана
+			// кнопка — по ней видно, что пролёт идёт, а не стоит.
+			flightplay: document.getElementById('flyreadout').textContent
+				+ ' || ползунок ' + document.getElementById('flytime').value + '/'
+				+ document.getElementById('flytime').max
+				+ ' || кнопка «' + document.getElementById('fly').textContent + '»'
+				+ (document.getElementById('fly').disabled ? ' выключена' : ''),
 			// Список симуляций читается как таблица: сколько строк, какая выбрана и какие числа в ней
 			// сидят — по ним видно, что выбор строки действительно меняет пролёт, а не подсветку.
 			sims: Array.from(document.querySelectorAll('#sims tbody tr')).map((row, index) =>
@@ -146,7 +158,7 @@ for (const row of parsed.rows) {
 // Седьмой аргумент — надпись кнопки («Добавить», «Удалить», «Ещё одна симуляция»): кнопка ищется по
 // тексту, как её ищет палец, а не по идентификатору, и результат читается на странице, а не в ответе
 // сервера. Нажимается раньше правки: вторая строка списка появляется именно затем, чтобы её править.
-const press = process.argv[7];
+const press = dash(process.argv[7]);
 if (press) {
 	const clicked = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
 		const wanted = ${JSON.stringify(press)};
@@ -166,7 +178,7 @@ if (press) {
 
 // Шестой аргумент, "Подпись поля=значение": страницу подталкивают так, как это делает палец — полю дают
 // значение и посылают change, — а числа после этого приходят с сервера, а не из того, что было набрано.
-const edit = process.argv[6];
+const edit = dash(process.argv[6]);
 if (edit) {
 	const [caption, ...rest] = edit.split('=');
 	const value = rest.join('=');
@@ -193,7 +205,7 @@ if (edit) {
 
 // Восьмой аргумент — номер строки списка симуляций: клик по строке, как его делает палец, а не вызов
 // API, поэтому проверяется и сам обработчик на странице, и то, какие числа оказались в таблице после.
-const pick = process.argv[8];
+const pick = dash(process.argv[8]);
 if (pick) {
 	const chosen = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
 		const lines = document.querySelectorAll('#sims tbody tr');
@@ -212,7 +224,7 @@ if (pick) {
 
 // Девятый аргумент — кнопка в шапке (`undo`, `redo`): её состояние до и после изменения показывает, что
 // страница знает про историю, а не просто ждёт, пока её нажмут.
-const header = process.argv[9];
+const header = dash(process.argv[9]);
 if (header) {
 	const pressed = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
 		const button = document.getElementById(${JSON.stringify(header)});
@@ -241,7 +253,7 @@ if (header) {
 
 // Десятый аргумент — часть имени дизайна из списка: палец выбирает его из предложения сервера, а не
 // печатает путь, и после выбора на странице должны появиться числа нового файла.
-const example = process.argv[10];
+const example = dash(process.argv[10]);
 if (example) {
 	const chosen = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
 		const wanted = ${JSON.stringify(example)};
@@ -264,7 +276,7 @@ if (example) {
 
 // Одиннадцатый аргумент — клавиша, нажимаемая с Ctrl (например, `z`): проверяется обработчик
 // клавиатуры, а не кнопка, поэтому событие посылается через CDP, как его посылает браузер.
-const key = process.argv[11];
+const key = dash(process.argv[11]);
 if (key) {
 	const before = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
 	console.log(`до клавиши: ${before.undo} | ${before.params}`);
@@ -279,7 +291,7 @@ if (key) {
 
 // Двенадцатый аргумент — куда тыкнуть в схему, доля её ширины и высоты: «0.55,0.5». Проверяется, что
 // клик по схеме выбирает деталь и что выбор доходит до панели и адреса, а не остаётся подсветкой.
-const figurePoint = process.argv[12];
+const figurePoint = dash(process.argv[12]);
 if (figurePoint) {
 	const [fx, fy] = figurePoint.split(',').map(Number);
 	const clicked = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
@@ -296,8 +308,28 @@ if (figurePoint) {
 	console.log(`после клика: ${after.figure} | ${after.params} | ${after.address}`);
 }
 
+// Тринадцатый аргумент — сколько миллисекунд крутить пролёт после «Полёт»: за это время линейка обязана
+// уехать с нуля, а кнопка — назваться паузой. Это проверка движения, а не наличия элемента.
+const play = dash(process.argv[13]);
+if (play) {
+	const started = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+		const button = document.getElementById('fly');
+		if (button.disabled) {
+			return 'кнопка пролёта выключена';
+		}
+		button.click();
+		return 'пустил пролёт';
+	})()` });
+	console.log(started.result.value);
+	await new Promise((done) => setTimeout(done, Number(play)));
+	const playing = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
+	console.log(`в полёте: ${playing.flightplay}`);
+	await send('Runtime.evaluate', { returnByValue: true,
+		expression: `document.getElementById('fly').click()` });
+}
+
 // A screenshot through the same emulation, because the numbers say nothing about what a person sees.
-const shot = process.argv[5];
+const shot = dash(process.argv[5]);
 if (shot) {
 	const { readFileSync, writeFileSync } = await import('node:fs');
 	const image = await send('Page.captureScreenshot', { format: 'png' });

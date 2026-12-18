@@ -21,6 +21,10 @@ const seeThroughEl = document.getElementById('seeThrough');
 const sceneEl = document.getElementById('scene');
 const figureEl = document.getElementById('figure');
 const figureCaptionEl = document.getElementById('figure-caption');
+const flyButton = document.getElementById('fly');
+const flyRange = document.getElementById('flytime');
+const flySpeed = document.getElementById('flyspeed');
+const flyReadout = document.getElementById('flyreadout');
 
 /**
  * Идентификатор окна. Сервер держит открытый дизайн отдельно для каждого окна, и это переживает
@@ -92,6 +96,15 @@ let meshScale = 20;
  * дизайна, а придумывать его заново в двух местах значило бы разъезжаться с рисунком.
  */
 let figureMap = null;
+/**
+ * Момент пролёта, показанный линейкой, в секундах от старта; null — линейка молчит, и график рисует
+ * пролёт целиком. Одно число связывает график, readout и значок ракеты, поэтому оно одно на всех.
+ */
+let flightCursor = null;
+let flightPlaying = false;
+let flightStamp = 0;
+/** Где начался график пролёта и сколько в нём пикселей на секунду: обратное преобразование для клика. */
+let trajectoryMap = null;
 /** What the last answer said the selected component may carry, straight from the core's isCompatible. */
 let addableTypes = [];
 let distance = 80;
@@ -800,6 +813,7 @@ function renderFlight(answer) {
 
 	renderConditions(flight);
 	syncUrlConditions(flight);
+	setupFlightPlayer(flight);
 	drawTrajectory(flight);
 	renderSimulations(answer);
 }
@@ -1133,6 +1147,151 @@ const momentLabels = {
 const plottedMoments = new Set(['APOGEE', 'RECOVERY_DEVICE_DEPLOYMENT', 'GROUND_HIT']);
 
 /**
+ * Линейка пролёта. Максимум ползунка — время, которое посчитал движок, а не круглое число: конец
+ * пролёта это касание земли, и оно не круглое. Данные для линейки те же, что рисуют график, поэтому
+ * линейка не способна разойтись с графиком.
+ */
+function setupFlightPlayer(flight) {
+	stopFlight();
+	flightCursor = null;
+	const hasSeries = (flight?.series?.length ?? 0) > 1;
+	flyRange.max = String(Math.max(0, flight?.flightTimeS ?? 0));
+	flyRange.value = '0';
+	flyRange.disabled = !hasSeries;
+	flyButton.disabled = !hasSeries;
+	flyReadout.textContent = hasSeries ? 'пролёт: 0 с' : 'пролёт: данных нет';
+}
+
+/** Значения пролёта в момент t. */
+function sampleFlight(series, t) {
+	let previous = null;
+	for (const sample of series) {
+		if (sample[0] >= t) {
+			if (!previous || sample[0] === t) {
+				return sample;
+			}
+			// Между точками ряда значение берётся линейно: шаг движка — десятые доли секунды, и без
+			// этого значок двигался бы по ступеням, оставляя между ними пустые кадры.
+			const span = sample[0] - previous[0];
+			const ratio = span > 0 ? (t - previous[0]) / span : 0;
+			return [t, previous[1] + (sample[1] - previous[1]) * ratio,
+				previous[2] + (sample[2] - previous[2]) * ratio];
+		}
+		previous = sample;
+	}
+	return previous;
+}
+
+/** Последнее событие полёта к моменту t, названное самим ядром, а не догадкой страницы. */
+function lastMoment(flight, t) {
+	let name = '';
+	for (const [type, time] of flight?.moments ?? []) {
+		if (time <= t && momentLabels[type]) {
+			name = momentLabels[type];
+		}
+	}
+	return name;
+}
+
+function chuteDeployedBy(flight, t) {
+	return (flight?.moments ?? []).some(([type, time]) =>
+		type === 'RECOVERY_DEVICE_DEPLOYMENT' && time <= t);
+}
+
+function showFlightTime() {
+	if (!lastFlight || flightCursor === null) {
+		return;
+	}
+	const point = sampleFlight(lastFlight.series ?? [], flightCursor);
+	const event = lastMoment(lastFlight, flightCursor);
+	flyReadout.textContent = `${flightCursor.toFixed(1)} с`
+		+ (point ? ` · высота ${Math.max(0, point[1]).toFixed(1)} м · скорость ${point[2].toFixed(1)} м/с` : '')
+		+ (event ? ` · ${event}` : '');
+}
+
+function startFlight() {
+	if (flightPlaying || !lastFlight || flyButton.disabled) {
+		return;
+	}
+	flightPlaying = true;
+	flightStamp = performance.now();
+	flightCursor = flightCursor ?? 0;
+	flyButton.textContent = 'Пауза';
+	requestAnimationFrame(flightStep);
+}
+
+function stopFlight() {
+	flightPlaying = false;
+	if (flyButton) {
+		flyButton.textContent = 'Полёт';
+	}
+}
+
+function flightStep(stamp) {
+	if (!flightPlaying) {
+		return;
+	}
+	const duration = Number(flyRange.max) || 0;
+	flightCursor = Math.min(duration,
+		(flightCursor ?? 0) + (stamp - flightStamp) / 1000 * (Number(flySpeed.value) || 1));
+	flightStamp = stamp;
+	flyRange.value = String(flightCursor);
+	showFlightTime();
+	drawTrajectory(lastFlight);
+	if (flightCursor >= duration) {
+		stopFlight();
+		return;
+	}
+	requestAnimationFrame(flightStep);
+}
+
+/**
+ * Значок ракеты на графике: стрелка в 14 px, носом вверх, пока скорость положительна, и с куполом,
+ * если спасательное устройство уже вылетело. Это указатель, а не второй расчёт: собственного масштаба
+ * у него нет — на шкале в 300 м ракета вписалась бы в один пиксель.
+ */
+function drawFlightGlyph(ctx, x, y, noseUp, chute) {
+	const size = 14;
+	ctx.save();
+	ctx.translate(x, y);
+	if (!noseUp) {
+		ctx.rotate(Math.PI);
+	}
+	ctx.fillStyle = '#ffdca8';
+	ctx.beginPath();
+	ctx.moveTo(0, -size / 2);
+	ctx.lineTo(size * 0.34, size / 2);
+	ctx.lineTo(-size * 0.34, size / 2);
+	ctx.closePath();
+	ctx.fill();
+	if (chute) {
+		ctx.strokeStyle = '#ffdca8';
+		ctx.beginPath();
+		ctx.arc(0, -size / 2 - 5, 5, Math.PI, 0);
+		ctx.stroke();
+	}
+	ctx.restore();
+}
+
+/** Клик по графику ставит линейку пролёта ровно туда, куда показали. */
+function pickFlightTime(event) {
+	if (!lastFlight || !trajectoryMap) {
+		return;
+	}
+	const rect = trajectoryEl.getBoundingClientRect();
+	const at = (event.clientX - rect.left - trajectoryMap.left) / trajectoryMap.width
+		* trajectoryMap.timeMax;
+	if (!isFinite(at) || at < 0) {
+		return;
+	}
+	stopFlight();
+	flightCursor = Math.min(trajectoryMap.timeMax, at);
+	flyRange.value = String(flightCursor);
+	showFlightTime();
+	drawTrajectory(lastFlight);
+}
+
+/**
  * Draws the trajectory the server sampled: altitude and total velocity against time, each scaled to its
  * own maximum, with the events of the flight marked on the same time axis. The two curves answer two
  * different questions, so they do not share a scale; the caption above names which is which, because a
@@ -1155,6 +1314,7 @@ function drawTrajectory(flight) {
 	if (series.length < 2) {
 		ctx.fillStyle = '#93a0ac';
 		ctx.fillText('траектории нет', 12, 18);
+		trajectoryMap = null;
 		return;
 	}
 
@@ -1182,6 +1342,7 @@ function drawTrajectory(flight) {
 	velocityMax = velocityMax || 1;
 
 	const xOf = (time) => pad.left + (time / timeMax) * plotWidth;
+	trajectoryMap = { left: pad.left, width: plotWidth, timeMax };
 	const yOfAltitude = (altitude) => pad.top + plotHeight - (altitude / altitudeMax) * plotHeight;
 	const yOfVelocity = (velocity) => pad.top + plotHeight - (velocity / velocityMax) * plotHeight;
 
@@ -1265,6 +1426,25 @@ function drawTrajectory(flight) {
 			index === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
 		});
 		ctx.stroke();
+	}
+
+	// Линейка пролёта поверх кривых: вертикаль в выбранном моменте и значок ракеты на кривой высоты.
+	// Бледным янтарным, а не тем же цветом, чем рисется вторая ветвь: линия и так вертикальна, но
+	// различаться им надо и по тону, и по яркости — на случай цветовой слепоты.
+	if (flightCursor !== null && flightCursor >= 0 && flightCursor <= timeMax) {
+		const cursorX = xOf(flightCursor);
+		const point = sampleFlight(series, flightCursor);
+		ctx.strokeStyle = '#ffdca8';
+		ctx.lineWidth = 1.5;
+		ctx.beginPath();
+		ctx.moveTo(cursorX, pad.top);
+		ctx.lineTo(cursorX, pad.top + plotHeight);
+		ctx.stroke();
+		ctx.lineWidth = 1;
+		if (point) {
+			drawFlightGlyph(ctx, cursorX, yOfAltitude(point[1]), point[2] >= 0,
+				chuteDeployedBy(flight, flightCursor));
+		}
 	}
 
 	// Подпись под графиком делает две работы: называет линии и перечисляет события со временем. В тексте
@@ -1839,7 +2019,7 @@ async function applyUrlDimensions(query) {
 async function saveDesign() {
 	saveButton.disabled = true;
 	try {
-		const response = await fetch('/api/save', { method: 'POST' });
+		const response = await fetch('/api/save?write=1', { method: 'POST' });
 		if (!response.ok) {
 			setStatus(await response.text(), true);
 			return;
@@ -1861,7 +2041,9 @@ async function saveDesign() {
 		// релизная настолка 1.10 такой файл откроет, но предупредит. Число в статусе — чтобы человек не
 		// узнавал об этом по чужому «файл сохранён из более новой версии».
 		const format = response.headers.get('X-Ork-Version');
+		const written = response.headers.get('X-Ork-Written') || '';
 		setStatus(`сохранено ${name} · ${(blob.size / 1024).toFixed(0)} КБ`
+			+ (written ? ` · записано в ${written}` : ' · файл загружен, на сервер не писано')
 			+ (format ? ` · формат ${format}` : '')
 			+ (viewers > 0 ? ` · файл открыт ещё в ${viewers} ${viewers === 1 ? 'окне' : 'окнах'}` : ''));
 	} catch (error) {
@@ -1948,6 +2130,16 @@ async function main() {
 	});
 	// Курсор-указатель схема носила с самого своего появления: теперь клик по ней и выбирает деталь.
 	figureEl.addEventListener('click', pickFromFigure);
+	// Пролёт: кнопка пускает время, ползунок ставит его руками, клик по графику — туда же, но по
+	// месту, куда показали. Кнопка при этом снимает «Паузу», иначе её надпись врёт о состоянии.
+	flyButton.addEventListener('click', () => (flightPlaying ? stopFlight() : startFlight()));
+	flyRange.addEventListener('input', () => {
+		stopFlight();
+		flightCursor = Number(flyRange.value);
+		showFlightTime();
+		drawTrajectory(lastFlight);
+	});
+	trajectoryEl.addEventListener('click', pickFlightTime);
 	seeThroughEl.addEventListener('change', applySeeThrough);
 	applySeeThrough();
 

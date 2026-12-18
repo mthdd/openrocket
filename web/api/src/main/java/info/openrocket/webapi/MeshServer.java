@@ -533,6 +533,14 @@ public final class MeshServer {
 				session.open(defaultInput);
 			}
 			DesignSession.Saved saved = session.save();
+			// «Сохранить» в браузере — это загрузка файла, а не запись на место, а настолка пишет именно
+			// в свой файл, и человек ждёт того же. Пишем обратно по явной просьбе страницы и только когда
+			// дизайн пришёл из файла: то, что загрузили телом запроса, писать на диск некуда.
+			String written = "";
+			if (parseQuery(queryParam(exchange)).containsKey("write") && session.source() != null) {
+				Files.write(session.source(), saved.content());
+				written = session.source().getFileName().toString();
+			}
 			exchange.getResponseHeaders().set("Content-Type", "application/zip");
 			exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + saveName(session) + '"');
 			exchange.getResponseHeaders().set("X-Ork-Warnings", String.valueOf(saved.warnings()));
@@ -543,6 +551,7 @@ public final class MeshServer {
 			// человек должен увидеть это в статусе, а не узнать по числа, которые пропали.
 			exchange.getResponseHeaders().set("X-Ork-Viewers",
 					String.valueOf(sessions.otherViewers(session.source(), session)));
+			exchange.getResponseHeaders().set("X-Ork-Written", written);
 			exchange.sendResponseHeaders(200, saved.content().length);
 			try (OutputStream out = exchange.getResponseBody()) {
 				out.write(saved.content());
