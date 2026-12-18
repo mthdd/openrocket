@@ -144,6 +144,8 @@ const expression = `(() => {
 			csv: document.getElementById('flycsv').dataset.rows + ' строк · '
 				+ (document.getElementById('flycsv').dataset.exported ?? 'не выгружено')
 				+ (document.getElementById('flycsv').disabled ? ' · выключена' : ''),
+			// Подпись под графиком: по ней видно, объясняет ли страница свои упрощения в пролёте в 3D.
+			caption: document.getElementById('trajectory-caption').textContent.replace(/\s+/g, ' ').trim(),
 			// Список симуляций читается как таблица: сколько строк, какая выбрана и какие числа в ней
 			// сидят — по ним видно, что выбор строки действительно меняет пролёт, а не подсветку.
 			sims: Array.from(document.querySelectorAll('#sims tbody tr')).map((row, index) =>
@@ -333,7 +335,7 @@ if (three) {
 	console.log(toggled.result.value);
 	await new Promise((done) => setTimeout(done, 1500));
 	const viewed = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
-	console.log(`включено: ${viewed.flightplay}`);
+	console.log(`включено: ${viewed.flightplay} || подпись: ${viewed.caption}`);
 }
 
 // Тринадцатый аргумент — сколько миллисекунд крутить пролёт после «Полёт»: за это время линейка обязана

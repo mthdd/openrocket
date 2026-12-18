@@ -1574,6 +1574,11 @@ function applyFlightView() {
 		: 'нет';
 	applyTransform();
 	placeFlightWorld();
+	// Подпись под графиком принадлежит ему, а не переключателю, поэтому дописывается там; здесь
+	// достаточно перерисовать график, чтобы она появилась вместе с режимом.
+	if (lastFlight) {
+		drawTrajectory(lastFlight);
+	}
 }
 
 /**
@@ -1741,7 +1746,12 @@ function drawTrajectory(flight) {
 	if (marked.length) {
 		curveNames.push('события, с: ' + marked.map(([type, time]) => `${momentLabels[type]} ${time.toFixed(1)}`).join(', '));
 	}
-	trajectoryCaptionEl.textContent = curveNames.join(' · ');
+	// Пролёт в 3D иначе не объяснить: высота сжата, модель приближена, и без подписи человек примет
+	// одну шкалу за другую, а модель — на нарисованную, а не на настоящую.
+	trajectoryCaptionEl.textContent = curveNames.join(' · ')
+		+ (flightWorld.visible
+			? ' · пролёт в 3D: весь пролёт вписан в 8 длин ракеты, модель приближена втрое'
+			: '');
 }
 
 /**
