@@ -102,6 +102,9 @@ function applyTransform() {
 	pivot.rotation.set(rotation.x, rotation.y, 0);
 	camera.position.set(0, 0, distance);
 	camera.lookAt(0, 0, 0);
+	// Поза пишется в DOM по той же причине, что и размеры в resize(): щуп не заглядывает в замыкание
+	// модуля, а сверить «палец проехал 200 px, модель повернулась на X°» иначе нечем.
+	document.documentElement.dataset.pose = `${rotation.x.toFixed(3)},${rotation.y.toFixed(3)}`;
 }
 
 function resize() {
@@ -1272,6 +1275,10 @@ async function main() {
 	let lastX = 0;
 	let lastY = 0;
 	canvas.addEventListener('pointerdown', (event) => {
+		// Второй палец — не продолжение жеста: иначе он утаскивает вращение за собой на пустом месте.
+		if (!event.isPrimary || dragging) {
+			return;
+		}
 		dragging = true;
 		lastX = event.clientX;
 		lastY = event.clientY;
@@ -1281,15 +1288,25 @@ async function main() {
 		if (!dragging) {
 			return;
 		}
-		rotation.y += (event.clientX - lastX) * 0.01;
-		rotation.x += (event.clientY - lastY) * 0.01;
-		lastX = event.clientX;
-		lastY = event.clientY;
+		// Палец между кадрами прилетает пакетом, и в событии лежит только его последняя точка: без
+		// сожжённых промежуточных точек путь жеста теряется, и вращение идёт ступенями. Мышь так
+		// не работает — она отдаёт по одному событию на кадр, поэтому ею всё выглядит плавнее.
+		const samples = event.getCoalescedEvents ? event.getCoalescedEvents() : [];
+		for (const sample of samples.length ? samples : [event]) {
+			rotation.y += (sample.clientX - lastX) * 0.01;
+			rotation.x += (sample.clientY - lastY) * 0.01;
+			lastX = sample.clientX;
+			lastY = sample.clientY;
+		}
 		applyTransform();
 	});
-	canvas.addEventListener('pointerup', () => {
+	// Палец уходит не только кистью: жест снимает сама страница, и без этого обработчика следующий
+	// тащится рывком — старые координаты переживают отмену.
+	const endDrag = () => {
 		dragging = false;
-	});
+	};
+	canvas.addEventListener('pointerup', endDrag);
+	canvas.addEventListener('pointercancel', endDrag);
 	canvas.addEventListener('wheel', (event) => {
 		event.preventDefault();
 		distance *= event.deltaY > 0 ? 1.1 : 0.9;
