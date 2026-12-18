@@ -134,7 +134,11 @@ const expression = `(() => {
 				+ ' || ползунок ' + document.getElementById('flytime').value + '/'
 				+ document.getElementById('flytime').max
 				+ ' || кнопка «' + document.getElementById('fly').textContent + '»'
-				+ (document.getElementById('fly').disabled ? ' выключена' : ''),
+				+ (document.getElementById('fly').disabled ? ' выключена' : '')
+				// Пролёт в 3D: режим, сжатие высоты и куда встал ракета, — числа, а не картинка.
+				+ ' || 3D ' + (document.getElementById('scene').dataset.flight || 'нет')
+				+ ' · высота ' + (document.getElementById('flyreadout').dataset.height ?? '—')
+				+ ' м · наклон ' + (document.getElementById('flyreadout').dataset.tilt ?? '—') + '°',
 			// Список симуляций читается как таблица: сколько строк, какая выбрана и какие числа в ней
 			// сидят — по ним видно, что выбор строки действительно меняет пролёт, а не подсветку.
 			sims: Array.from(document.querySelectorAll('#sims tbody tr')).map((row, index) =>
@@ -306,6 +310,25 @@ if (figurePoint) {
 	await new Promise((done) => setTimeout(done, 4000));
 	const after = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
 	console.log(`после клика: ${after.figure} | ${after.params} | ${after.address}`);
+}
+
+// Четырнадцатый аргумент — «on» или «off»: галка пролёта в 3D нажимается до проверки, как её нажимает
+// палец, а не выставляется из кода страницы.
+const three = dash(process.argv[14]);
+if (three) {
+	const toggled = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+		const box = document.getElementById('fly3d');
+		if (!box) {
+			return 'нет галки 3D';
+		}
+		box.checked = ${three === 'on'};
+		box.dispatchEvent(new Event('change', { bubbles: true }));
+		return 'галка 3D ' + (box.checked ? 'включена' : 'выключена');
+	})()` });
+	console.log(toggled.result.value);
+	await new Promise((done) => setTimeout(done, 1500));
+	const viewed = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
+	console.log(`включено: ${viewed.flightplay}`);
 }
 
 // Тринадцатый аргумент — сколько миллисекунд крутить пролёт после «Полёт»: за это время линейка обязана

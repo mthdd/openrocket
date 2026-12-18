@@ -49,8 +49,9 @@ import java.util.List;
  *                             choice the desktop shows in its own selector
  * @param conditions           launch conditions in force for this answer
  * @param motors               motors of that configuration, so a flight can be attributed to them
- * @param series               the trajectory itself, sampled from the same branch: time, altitude and
- *                             total velocity, for a page to draw the curve the desktop plots
+ * @param series               the trajectory itself, sampled from the same branch: time, altitude, total
+ *                             velocity and distance from the pad along the wind axis, for a page to draw
+ *                             the curve the desktop plots and a model to fly along it
  * @param otherBranches        the sampled trajectory of every other branch of the same flight, each
  *                             named, because a staging design leaves the reader with a second question —
  *                             where the separated stage went
@@ -118,8 +119,10 @@ public record SimulationReport(double apogeeM, double timeToApogeeS, double maxV
 	 * @param timeS      seconds since ignition
 	 * @param altitudeM  altitude above the launch site, metres
 	 * @param velocityMs total velocity, metres per second
+	 * @param xM         distance from the launch pad along the wind axis, metres; the core leaves it at
+	 *                   zero when a branch did not record a horizontal position
 	 */
-	public record Sample(double timeS, double altitudeM, double velocityMs) {
+	public record Sample(double timeS, double altitudeM, double velocityMs, double xM) {
 	}
 
 	/**
@@ -200,17 +203,27 @@ public record SimulationReport(double apogeeM, double timeToApogeeS, double maxV
 		if (times == null || altitudes == null || velocities == null) {
 			return List.of();
 		}
+		// A branch that did not record a horizontal position flies straight up in the browser rather than
+		// losing its whole curve: the altitude it did record is still the flight.
+		List<Double> positions = branch.getView(FlightDataType.TYPE_POSITION_X);
 		int step = Math.max(1, (int) Math.ceil(times.size() / (double) SERIES_POINTS));
 
 		List<Sample> samples = new ArrayList<>(times.size() / step + 1);
 		for (int index = 0; index < times.size(); index += step) {
-			samples.add(new Sample(times.get(index), altitudes.get(index), velocities.get(index)));
+			samples.add(new Sample(times.get(index), altitudes.get(index), velocities.get(index),
+					downrange(positions, index)));
 		}
 		int last = times.size() - 1;
 		if (last >= 0 && last % step != 0) {
-			samples.add(new Sample(times.get(last), altitudes.get(last), velocities.get(last)));
+			samples.add(new Sample(times.get(last), altitudes.get(last), velocities.get(last),
+					downrange(positions, last)));
 		}
 		return List.copyOf(samples);
+	}
+
+	/** The horizontal position of one step, or zero when the branch carries no horizontal position. */
+	private static double downrange(List<Double> positions, int index) {
+		return positions != null && index < positions.size() ? positions.get(index) : 0;
 	}
 
 	/** The events the engine recorded on one branch, in the order it recorded them. */
@@ -254,7 +267,7 @@ public record SimulationReport(double apogeeM, double timeToApogeeS, double maxV
 		List<String> rows = new ArrayList<>(samples.size());
 		for (Sample sample : samples) {
 			rows.add("[" + Json.number(sample.timeS()) + "," + Json.number(sample.altitudeM())
-					+ "," + Json.number(sample.velocityMs()) + "]");
+					+ "," + Json.number(sample.velocityMs()) + "," + Json.number(sample.xM()) + "]");
 		}
 		return rows;
 	}

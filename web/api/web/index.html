@@ -37,6 +37,7 @@
 	#flightplay input[type="range"] { flex: 1 1 240px; accent-color: #d9a441; }
 	#flightplay select { padding: 3px 6px; border-radius: 4px; border: 1px solid #4a525b; background: #1b1f24; color: inherit; font: inherit; }
 	#flightplay span { color: #93a0ac; font-family: ui-monospace, Consolas, monospace; }
+	#flightplay label { display: flex; align-items: center; gap: 5px; }
 	#trajectory-caption { padding: 0 12px 4px; color: #93a0ac; font-size: 12px; }
 	#trajectory-caption .alt { color: #b6c2cf; }
 	#trajectory-caption .vel { color: #7fb6d8; }
@@ -114,6 +115,8 @@
 		header select { padding: 10px 8px; font-size: 16px; }
 		#conditions input[type="number"], #params input[type="number"] { width: 84px; }
 		#controls input[type="range"] { width: 130px; height: 28px; }
+		/* Галка пролёта в 3D — тоже цель: текстовая метка рядом с ней делает попадание пальцем легче. */
+		#flightplay input[type="checkbox"] { width: 20px; height: 20px; }
 		/* Строка таблицы — тоже цель: между числами достаточно воздуха, чтобы попасть по ней пальцем. */
 		#sims th, #sims td { padding: 8px 14px 8px 0; }
 	}
@@ -154,6 +157,9 @@
 		<option value="5" selected>5×</option>
 		<option value="20">20×</option>
 	</select>
+	<label for="fly3d" title="показать пролёт в 3D: земля и путь уезжают от ракеты, высота сжата до двадцати длин ракеты">
+		<input id="fly3d" type="checkbox"> в 3D
+	</label>
 	<span id="flyreadout" class="dim">пролёт: —</span>
 </div>
 <div id="trajectory-caption"><span class="alt">высота</span> сплошной · <span class="vel">скорость</span> пунктиром · события полёта вертикальными штрихами</div>

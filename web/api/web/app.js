@@ -25,6 +25,8 @@ const flyButton = document.getElementById('fly');
 const flyRange = document.getElementById('flytime');
 const flySpeed = document.getElementById('flyspeed');
 const flyReadout = document.getElementById('flyreadout');
+/** Переключатель пролёта в 3D: рядом с линейкой времени, потому что управляет тем же моментом. */
+const fly3dEl = document.getElementById('fly3d');
 
 /**
  * Идентификатор окна. Сервер держит открытый дизайн отдельно для каждого окна, и это переживает
@@ -78,6 +80,14 @@ scene.background = new THREE.Color(0x20252b);
 const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 5000);
 const pivot = new THREE.Group();
 scene.add(pivot);
+/**
+ * Пролёт в 3D: ракета стоит в начале координат, вокруг которого крутится камера, а земля, уже
+ * пролетевший путь и остальной пролёт уезжают от неё. Так орбита не ломается, а движение видно:
+ * мир вокруг ракеты двигается, и наклон его же даёт видимый угол траектории.
+ */
+const flightWorld = new THREE.Group();
+flightWorld.visible = false;
+pivot.add(flightWorld);
 
 scene.add(new THREE.HemisphereLight(0xffffff, 0x3f4750, 1.5));
 const keyLight = new THREE.DirectionalLight(0xffffff, 2.0);
@@ -108,6 +118,12 @@ let trajectoryMap = null;
 /** What the last answer said the selected component may carry, straight from the core's isCompatible. */
 let addableTypes = [];
 let distance = 80;
+/** Расстояние, на котором модель видна целиком: к нему пролёт в 3D возвращается, когда его выключают. */
+let modelDistance = 80;
+/** Диагональ габаритов последней сетки в единицах сцены: от неё считается сжатие высоты пролёта. */
+let modelSpan = 1;
+/** Ось, вдоль которой лежит ракета в данных сетки — самая длинная из трёх её измерений. */
+let axialAxis = 2;
 const rotation = { x: -0.2, y: 0.5 };
 
 // Two shared materials rather than one per component: selection is then a reference swap, and the
@@ -273,9 +289,15 @@ function applyMesh(data, tree) {
 	// A rocket is a thin rod, so fitting the bounds diagonal leaves the frame mostly empty;
 	// 1.0 keeps it inside the horizontal field of view while filling a useful part of it.
 	distance = Math.max(size.length(), 1);
+	modelDistance = distance;
+	modelSpan = size.length();
+	// Ось ракеты в данных сетки — самая длинная из трёх измерений. Её же выбирает и 2D-схема, так что
+	// пролёт в 3D и схема опираются на одно и то же знание о модели.
+	axialAxis = size.x >= size.y && size.x >= size.z ? 0 : (size.y >= size.z ? 1 : 2);
 	model.position.copy(center).negate();
 	pivot.add(model);
 	lastFigure = data;
+	buildFlightWorld(lastFlight);
 	applySelection();
 	applyTransform();
 }
@@ -814,6 +836,9 @@ function renderFlight(answer) {
 	renderConditions(flight);
 	syncUrlConditions(flight);
 	setupFlightPlayer(flight);
+	// Новый пролёт — новый путь в 3D: земля и путь пересобираются по нему, а не по прежним точкам.
+	buildFlightWorld(flight);
+	applyFlightView();
 	drawTrajectory(flight);
 	renderSimulations(answer);
 }
@@ -1175,7 +1200,8 @@ function sampleFlight(series, t) {
 			const span = sample[0] - previous[0];
 			const ratio = span > 0 ? (t - previous[0]) / span : 0;
 			return [t, previous[1] + (sample[1] - previous[1]) * ratio,
-				previous[2] + (sample[2] - previous[2]) * ratio];
+				previous[2] + (sample[2] - previous[2]) * ratio,
+				(previous[3] ?? 0) + ((sample[3] ?? 0) - (previous[3] ?? 0)) * ratio];
 		}
 		previous = sample;
 	}
@@ -1207,6 +1233,8 @@ function showFlightTime() {
 	flyReadout.textContent = `${flightCursor.toFixed(1)} с`
 		+ (point ? ` · высота ${Math.max(0, point[1]).toFixed(1)} м · скорость ${point[2].toFixed(1)} м/с` : '')
 		+ (event ? ` · ${event}` : '');
+	// Линейка и 3D двигаются одним движением: readout и мир пролёта читают один и тот же момент.
+	placeFlightWorld();
 }
 
 function startFlight() {
@@ -1289,6 +1317,142 @@ function pickFlightTime(event) {
 	flyRange.value = String(flightCursor);
 	showFlightTime();
 	drawTrajectory(lastFlight);
+}
+
+/** Unit vectors of the three axes: the flight world is built along whichever of them the mesh uses. */
+const AXES = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
+/**
+ * Как поставить орбиту и вдоль какой оси считать снос, чтобы пролёт шёл вверх по экрану, а снос —
+ * поперёк, для каждой оси, вдоль которой сетка lays the rocket. Ядро строит модель вдоль Z, но сетка
+ * приходит повёрнутой, и на этом дизайне самой длинной осью оказалась X — проверять пришлось по факту.
+ */
+const FLIGHT_FRAMES = [
+	{ x: Math.PI / 2, y: Math.PI / 2, side: 2 },
+	{ x: 0, y: 0, side: 0 },
+	{ x: -Math.PI / 2, y: 0, side: 0 }
+];
+/** Сколько единиц сцены в пролёте занимает вся его высота: из этого считается сжатие высоты. */
+let flightSpan = 0;
+/** Сколько единиц сцены в одном метре пролёта — одна шкала для земли и для пути, иначе путь соврёт. */
+let flightUnits = 1;
+/** Путь пролёта целиком и его пролетевшая часть; обе лежат в мире пролёта в одних координатах. */
+let flightTrail = null;
+let flightFlown = null;
+/** Orbit the page had before the flight view took it over, so that switching off gives it back. */
+let orbitBeforeFlight = null;
+
+/**
+ * Собирает мир пролёта: землю, весь путь и пролетевшую его часть. Ракета при этом стоит в начале
+ * координат, а мир вокруг неё уезжает и наклоняется, поэтому камера с её орбитой не замечает, что
+ * пролёт вообще идёт.
+ *
+ * Высота сжата до двадцати длин ракеты: пролёт в 305 м иначе разбросал бы ракету в один пиксель, и
+ * пролёт пришлось бы угадывать. Путь и земля остаются в одной шкале друг с другом, так что уводит
+ * ракета нос по-прежнему честно, а не потому что её растянули.
+ */
+function buildFlightWorld(flight) {
+	for (const child of [...flightWorld.children]) {
+		flightWorld.remove(child);
+		child.geometry.dispose();
+		child.material.dispose();
+	}
+	flightTrail = null;
+	flightFlown = null;
+	const series = flight?.series ?? [];
+	if (series.length < 2) {
+		flightWorld.visible = false;
+		return;
+	}
+	const top = series.reduce((highest, sample) => Math.max(highest, sample[1]), 1);
+	// Весь пролёт в восемь длин ракеты: при двадцати камера уезжает так, что ракета вписывается в
+	// двадцать пикселей, и пролёт становится не видно.
+	flightSpan = Math.max(modelSpan, 1) * 8;
+	flightUnits = flightSpan / top;
+	const up = AXES[axialAxis];
+	const side = AXES[FLIGHT_FRAMES[axialAxis].side];
+
+	// Сетка земли стоит перпендикулярно оси ракеты, а не перпендикулярно вертикали экрана: ось ракеты
+	// в данных сетки — самая длинная из трёх, и именно её видит человек, вращая модель.
+	const ground = new THREE.GridHelper(flightSpan / 4, 8, 0x7d8894, 0x3a424b);
+	ground.quaternion.setFromUnitVectors(AXES[1], up);
+	// Рельс у старта: один отрезок вдоль оси, чтобы было видно, откуда начался пролёт.
+	const rod = new THREE.Line(new THREE.BufferGeometry().setFromPoints(
+		[new THREE.Vector3(), up.clone().multiplyScalar(3 * flightUnits)]),
+	new THREE.LineBasicMaterial({ color: 0x93a0ac }));
+	const path = series.map((sample) => side.clone().multiplyScalar(sample[3] * flightUnits)
+		.add(up.clone().multiplyScalar(sample[1] * flightUnits)));
+	flightTrail = new THREE.Line(new THREE.BufferGeometry().setFromPoints(path),
+		new THREE.LineBasicMaterial({ color: 0x5f6b76 }));
+	flightFlown = new THREE.Line(new THREE.BufferGeometry().setFromPoints(path),
+		new THREE.LineBasicMaterial({ color: 0xffc36b }));
+	flightFlown.geometry.setDrawRange(0, 1);
+	flightWorld.add(ground, rod, flightTrail, flightFlown);
+}
+
+/**
+ * Ставит мир пролёта в момент линейки: земля и путь уезжают так, чтобы ракета осталась в центре, и
+ * весь мир наклоняется в сторону, противоположную наклону ракеты. Наклон берётся из тех же точек ряда,
+ * что рисуют график, поэтому 3D неспособен показать другой полёт, чем подписи под графиком.
+ */
+function placeFlightWorld() {
+	if (!flightWorld.visible || !flightFlown || !lastFlight) {
+		return;
+	}
+	const series = lastFlight.series ?? [];
+	const at = sampleFlight(series, Math.min(flightCursor ?? 0, lastFlight.flightTimeS ?? 0));
+	const later = sampleFlight(series, Math.min((flightCursor ?? 0) + 0.5, lastFlight.flightTimeS ?? 0));
+	if (!at || !later) {
+		return;
+	}
+	const up = AXES[axialAxis];
+	const side = AXES[FLIGHT_FRAMES[axialAxis].side];
+	// Угол пути считается по шагу в полсекунды: точка ряда идёт через 0,3 с, и по соседним точкам угол
+	// скакал бы на каждом кадре. Отрицательную разность высот как раз надо оставить: это спуск, и
+	// ракета на нём разворачивается носом вниз, а не замирает горизонтально.
+	const gamma = Math.atan2((later[3] ?? 0) - (at[3] ?? 0), (later[1] ?? 0) - (at[1] ?? 0));
+	const tilt = new THREE.Quaternion().setFromAxisAngle(
+		new THREE.Vector3().crossVectors(side, up), -gamma);
+	const position = side.clone().multiplyScalar(at[3] * flightUnits)
+		.add(up.clone().multiplyScalar(Math.max(0, at[1]) * flightUnits));
+	flightWorld.quaternion.copy(tilt);
+	flightWorld.position.copy(position).applyQuaternion(tilt).negate();
+	const flown = series.filter((sample) => sample[0] <= (flightCursor ?? 0)).length;
+	flightFlown.geometry.setDrawRange(0, Math.max(1, flown));
+	flyReadout.dataset.height = Math.max(0, at[1]).toFixed(1);
+	flyReadout.dataset.tilt = (gamma * 180 / Math.PI).toFixed(1);
+}
+
+/** Включает и выключает пролёт в 3D, возвращая камере расстояние, которое ей положено в этом режиме. */
+function applyFlightView() {
+	const on = fly3dEl?.checked ?? false;
+	flightWorld.visible = on && !!flightFlown;
+	distance = on && flightSpan ? flightSpan * 1.25 : modelDistance;
+	if (on && !orbitBeforeFlight) {
+		// Ось ракеты в данных сетки не совпадает с вертикалью экрана: без поворота орбиты горизонт уезжал
+		// бы вбок, а ракета легла бы поперёк кадра. Поворот берётся из той же таблицы, из которой берут
+		// ось сноса, — иначе пролёт и картинка разошлись бы по осям. Плюс 13° вниз, чтобы земля осталась
+		// плоскостью с клетками, а не линией.
+		const frame = FLIGHT_FRAMES[axialAxis];
+		orbitBeforeFlight = { x: rotation.x, y: rotation.y };
+		rotation.x = frame.x + 0.22;
+		rotation.y = frame.y;
+	} else if (!on && orbitBeforeFlight) {
+		rotation.x = orbitBeforeFlight.x;
+		rotation.y = orbitBeforeFlight.y;
+		orbitBeforeFlight = null;
+	}
+	// Модель в пролёте приближают втрое: на фоне пролёта в 300 м она и в самом деле точка, но точку
+	// высотой в восемь пикселей человек не увидит и решит, что пролёт не работает.
+	if (model) {
+		model.scale.setScalar(on ? 3 : 1);
+	}
+	// Числа режима читаются щупом со страницы: по ним видно, что пролёт в 3D действительно сжал высоту
+	// и отодвинул камеру, а не остался обычным видом модели.
+	sceneEl.dataset.flight = on
+		? `ось ${axialAxis} · высота сжата до ${flightSpan.toFixed(0)} ед · ${flightUnits.toFixed(3)} ед/м · камера ${distance.toFixed(0)} ед`
+		: 'нет';
+	applyTransform();
+	placeFlightWorld();
 }
 
 /**
@@ -2140,6 +2304,9 @@ async function main() {
 		drawTrajectory(lastFlight);
 	});
 	trajectoryEl.addEventListener('click', pickFlightTime);
+	// Пролёт в 3D включается той же линейкой, что и график: галка меняет только то, чем линейка
+	// управляет, — где показать ракету.
+	fly3dEl?.addEventListener('change', applyFlightView);
 	seeThroughEl.addEventListener('change', applySeeThrough);
 	applySeeThrough();
 
