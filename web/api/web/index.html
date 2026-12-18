@@ -75,7 +75,10 @@
 	#sims tr.selected { background: #3a4a55; color: #ffdca8; }
 	#sims .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
 	#sims .dim { color: #93a0ac; }
-	#main { display: flex; flex: 1 1 auto; min-height: 200px; }
+	/* Модель не должна сжиматься в полоску: под ней панель, график пролёта, линейка, таблица симуляций
+	   и условия, и на окне в 1000 px высоты сцене оставалось 134 px — в такую модель ни попасть пальцем,
+	   ни разглядеть ступени. Поэтому снизу у неё полэкрана, а остальное человек доскроллит. */
+	#main { display: flex; flex: 1 1 auto; min-height: max(200px, 45vh); }
 	#tree { flex: 0 0 250px; overflow: auto; padding: 4px 0; border-right: 1px solid #2b3138; font-size: 13px; }
 	#tree button { display: block; width: 100%; padding: 2px 8px; border: 0; background: none; color: #b6c2cf; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 	#tree button:hover { background: #262c33; }
@@ -87,6 +90,11 @@
 	   Высота выбрана по соотношению сторон типового дизайна — при 150 px ракета вписывалась бы в треть
 	   ширины, при 200 px она занимает большую часть строки, не съедая саму модель. */
 	#figure { display: block; width: 100%; height: 200px; border-top: 1px solid #2b3138; cursor: pointer; }
+	/* На невысоком окне 2D-схема уступает модели половину своего: она и на 150 px остаётся читаемой,
+	   а модели каждые 50 px высоты важны — на ней и ступени, и метки CG/CP. */
+	@media (max-height: 1100px) {
+		#figure { height: 150px; }
+	}
 	#figure-caption { padding: 0 12px 4px; color: #93a0ac; font-size: 12px; }
 	/* Жест принадлежит модели, а не странице: без touch-action браузер сперва ждёт, не прокрутка ли
 	   это, и потом прокручивает страницу под пальцем, а модель дёргается вместе с ней. Только сцена:

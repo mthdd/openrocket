@@ -158,6 +158,19 @@ const expression = `(() => {
 			sims: Array.from(document.querySelectorAll('#sims tbody tr')).map((row, index) =>
 				(row.className === 'selected' ? '*' : '') + Array.from(row.children)
 					.map((cell) => cell.textContent).join('|')).join(' ~ '),
+			// Полотно пролёта обязано помещаться в свой контейнер: на узком экране оно вылезало за нижний
+			// край сцены и рисовало модель поверх панели параметров.
+			sceneview: (() => {
+				const box = document.getElementById('scene');
+				const canvas = box.querySelector('canvas');
+				if (!canvas) {
+					return 'полотна нет';
+				}
+				const sceneRect = box.getBoundingClientRect();
+				const canvasRect = canvas.getBoundingClientRect();
+				return 'сцена ' + Math.round(sceneRect.height) + ' · полотно ' + Math.round(canvasRect.height)
+					+ ' · полотна ниже сцены на ' + Math.round(canvasRect.bottom - sceneRect.bottom);
+			})(),
 			rows });
 	})()`;
 let probe = await send('Runtime.evaluate', { returnByValue: true, expression });
@@ -167,6 +180,7 @@ console.log(probe.result.value);
 const parsed = JSON.parse(probe.result.value);
 console.log(`viewport ${parsed.viewport[0]} x ${width ? height : 0}, page scrollWidth ${parsed.viewport[1]}`);
 console.log(`схема: ${parsed.figure}`);
+console.log(`полёт: ${parsed.sceneview}`);
 for (const row of parsed.rows) {
 	console.log(row === 'нет' ? row : `${String(row[0]).padEnd(20)} width ${String(row[1]).padStart(5)}  right ${String(row[3]).padStart(5)}  over ${String(row[4]).padStart(5)}`);
 }
