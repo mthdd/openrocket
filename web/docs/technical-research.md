@@ -1,0 +1,287 @@
+# OpenRocket Web: техническое исследование репозитория
+
+Документ-основание для веб-версии OpenRocket: сохранение оригинального Java `core` как вычислительного ядра, новый браузерный интерфейс, постепенный переход к офлайну. Путь к коду относительный от корня репозитория; все ссылки вида `файл:строка` проверены на ветке `unstable`, коммит `e91a3a29f`.
+
+## 1. Как читать этот документ
+
+Каждое утверждение снабжено ссылкой на код. Раздел 10 отдельно перечисляет то, что **не** проверено эмпирически, — это в основном оценки и аудит TeaVM, где вывод сделан по составу зависимостей, а не по запуску.
+
+Три термина фиксированы, дальше используются без оговорок: **ядро** = модуль `core`, **настолка** = модуль `swing`, **адаптер** = новый слой, который фронтенд не пускает внутрь `core` напрямую.
+
+## 2. Пять находок, которые меняют план
+
+### 2.1 Ядро больше настолки и официально публикуется
+
+`core` содержит 795 `.java`-файлов против 575 в `swing`, то есть 58% кодовой базы — это расчётная часть. Модуль публикуется в Maven Central как `info.openrocket:core` (`core/build.gradle:85-117`), а headless-инициализация уже оформлена как API: `OpenRocketCore.initialize()` собирает Guice-инъектор `CoreModule` и запускает загрузчики баз (`core/src/main/java/info/openrocket/core/startup/OpenRocketCore.java:33`, `:46-66`). `module-info.java` объявлен как `open module` и экспортирует все пакеты с признанием в TODO, что никто не проверял, какие из них действительно нужны (`core/src/main/java/module-info.java:1`, `:33`).
+
+Практический смысл: «обернуть ядро адаптером» — поддерживаемый сценарий, а не наша догадка. Обходить что-то ради этого плана не придётся.
+
+### 2.2 Готовой «общей спецификации компонентов» для 3D не существует
+
+В плане (раздел 3) предполагалось строить 3D «по общей спецификации компонентов OpenRocket», а не по упрощённым JS-моделям. В коде сейчас так не устроено: абстракций `ComponentGeometry`, `RenderingFace`, `PolygonTransformer` не осталось вовсе — 0 совпадений по всему репозиторию. Вместо них работают **две независимые генерации треугольников с разными правилами тесселяции**:
+
+- просмотрщик 3D в `swing`: `RocketMeshBuilder` берёт активные экземпляры лётной конфигурации (`swing/src/main/java/info/openrocket/swing/gui/figure3d/geometry/RocketMeshBuilder.java:117`) и для компонента создаёт меш по типу (`createComponentMesh`, `:478`); меш — это `List<Vertex>` плюс индексы треугольников, причём сам класс заявлен как не зависящий от API отрисовки и пригодный для экспорта (`swing/.../figure3d/geometry/Mesh.java:13`);
+- экспортер OBJ в `core`: свой набор генераторов форм (`core/.../file/wavefrontobj/export/OBJExporterFactory.java:69`, построители в `export/shapes/`, триангуляция в `core/.../file/wavefrontobj/TriangulationHelper.java`).
+
+При этом расчётное ядро вообще не строит мешей: оно работает с аналитическими профилями (`Transition.getRadius(x)`, которым пользуется и генератор тел — `swing/.../geometry/components/TransitionGenerator.java:54`). Ни один потребитель в Java не гарантирует совпадения мешей, потому что их сравнивать некому.
+
+Это самая дорогая находка. Она превращает вопрос «Three.js или LWJGL» в вопрос «где живёт генератор геометрии», и отвечать на него надо до этапа 3, а не во время него.
+
+### 2.3 API статики пережил рефакторинг, которого план не учитывает
+
+Класса `StaticAnalysis` на ветке `unstable` нет — 0 совпадений по репозиторию. Центр тяжести, центр давления и запас устойчивости не берутся одним вызовом «сохранённой» функции: адаптер должен собрать их сам, как это делают панели настолки:
+
+- масса и CG: `MassCalculator.calculateLaunch(config)` → `RigidBody.getCM()` (`core/.../masscalc/MassCalculator.java:45`; так же делает `swing/.../RocketInfoContextHelper.java:56`);
+- CP: интерфейс `AerodynamicCalculator` (`core/.../aerodynamics/AerodynamicCalculator.java:16`), реализация Барроумена `BarrowmanCalculator extends AbstractAerodynamicCalculator` (`core/.../aerodynamics/BarrowmanCalculator.java:19`) → `BarrowmanStabilityCalculator.getCP()` (`:64`);
+- запас устойчивости: разность `cpx - cgx`, как в `core/.../optimization/rocketoptimization/parameters/StabilityParameter.java:64-73`.
+
+Также на этой ветке нет классов `Component`, `Stage`, `ComponentGroup`: есть `RocketComponent` (`core/.../rocketcomponent/RocketComponent.java`), `ComponentAssembly` (`:25` у `ComponentAssembly.java`) и `AxialStage` (`AxialStage.java:10`). Раздел 5 плана, который предупреждает «фронтенд не должен знать, как OpenRocket хранит AxialStage/BodyTube/FinSet», попадает в цель, но имена доменной модели адаптера придётся брать из текущего кода, а не из старой документации.
+
+### 2.4 Слой запуска расчётов тоньше, чем заложено, но не настолько, чтобы быть бесплатным
+
+Симуляция блокирует в потоке вызывающего и про Swing ничего не знает: `Simulation.simulate(SimulationListener...)` (`core/.../document/Simulation.java:516`) создаёт `BasicEventSimulationEngine` (`:529`) и ждёт `simulate(simulationConditions)` (`:553`), результат — `getSimulatedData()` → `FlightData` (`:621`). Прогресс приходит через `SimulationListener.postStep` (`core/.../simulation/listeners/SimulationListener.java`). `SwingWorker` — обёртка настолки (`swing/.../gui/simulation/SimulationWorker.java:24`), а не свойство ядра.
+
+Плохую новость это не отменяет: объектов ракетной конфигурации на один запрос должно быть ровно столько, сколько запросов. Документация ядра прямо говорит, что компоненты не потокобезопасны (`docs/source/dev_guide/using_openrocket_core.rst`, раздел Thread Safety), а загрузка баз идёт асинхронно и ждёт через `blockUntilLoaded()` (`core/.../database/AsynchronousDatabaseLoader.java:89`). Раздел плана про изоляцию проектов («нельзя допустить, чтобы изменения одного пользователя влияли на состояние другого») — не гипотеза, а требование.
+
+### 2.5 Офлайн через TeaVM тормозит не физика, а сервисная обвязка ядра
+
+В зависимостях `core` нет ни LWJGL, ни Swing (`core/build.gradle:56-83`), что подтверждает headless-нарратив плана. Но там есть всё остальное, что TeaVM переносит хуже всего: Guice 7 (reflection-ди), GraalJS/Truffle, ClassGraph (сканирование classpath), ASM, JTS, icu4j, sqlite-jdbc (нативный SQLite поверх JDBC), плюс `requires java.prefs` и `requires java.sql` в `core/src/main/java/module-info.java:9-31`.
+
+Отдельно: сам TeaVM в этом исследовании не запускался (раздел 10). Вывод «дорого» опирается на состав зависимостей и на собственное предупреждение TeaVM, что он не предназначен для автоматического переноса больших приложений.
+
+## 3. Инвентарь функциональности настолки
+
+Меню собираются в `swing/src/main/java/info/openrocket/swing/gui/main/BasicFrame.java:507`. Menu «View» нет как класса — настройки вида живут в ленте фигур и `DisplaySettingsDialog.java`; компоненты добавляются не из меню, а из панели `ComponentAddButtons` (`swing/.../gui/main/DesignPanel.java:215`).
+
+| Меню | Команды | Источник |
+|---|---|---|
+| File | New, Open, Open Recent, Open Example, Import RASAero/RockSim, Save, Save As, Export (RASAero, RockSim, Wavefront OBJ, SVG profiles), Export decal, Print design, Export sim table CSV, Properties, Close, Quit | `BasicFrame.java:513-699` |
+| Edit | Undo/Redo, Edit, Cut/Copy/Paste/Duplicate/Delete, Select (same color, deselect all), Scale, Visibility (toggle, show all), Preferences, Edit Component Preset File | `BasicFrame.java:714-802` |
+| Tools | Component Analysis, Optimization, Custom Expressions, Photo Studio, пасхалка «Banana for scale» | `BasicFrame.java:818-941` |
+| Debug | показывается условно | `BasicFrame.java:1192` |
+| Help | guided tours, онлайн-документация, about/update | `BasicFrame.java:1002` |
+
+Регионы главного окна и их классы:
+
+| Регион | Класс | Цитата |
+|---|---|---|
+| Фрейм и вкладки Design / Flight config / Flight sim | `BasicFrame` | `BasicFrame.java:256-261` |
+| Дерево компонентов | `gui/main/componenttree/ComponentTree` | `BasicFrame.java:250` |
+| Панель параметров | `ComponentConfigDialog` — плавающее немодальное окно, не панель | `BasicFrame.java:674` |
+| 2D-схема (Java2D) | `RocketFigure` в `RocketPanel` | `swing/.../gui/scalefigure/RocketPanel.java:242` |
+| 3D-вид (LWJGL) | `RocketFigure3d` / `GLScenePanel` | `RocketPanel.java:243`, `:338` |
+| Таблица симуляций | `SimulationPanel` | `BasicFrame.java:235`, `SimulationPanel.java:254-267` |
+| Графики | `SimulationPlotDialog` — диалог, а не встроенная область | `SimulationPanel.java:205` |
+| Предупреждения | `SimulationWarningsPanel`, оверлей на фигуре, `DebugLogDialog` | `SimulationConfigDialog.java:134`, `RocketPanel.java:1010` |
+
+Форм параметров: в `gui/configdialog` 35 файлов, из них ~23 конкретные панели под компоненты (NoseCone, BodyTube, Sleeve, Transition, InnerTube, CenteringRing, Bulkhead, RingComponent, ThicknessRingComponent, варианты FinSet, TubeFinSet, TrapezoidFinSet, LaunchLug, RailButton, MassComponent, Motor, Parachute, Streamer, ShockCord, AxialStage, Rocket, ComponentAssembly), выбираемые рефлексией (`ComponentConfigDialog.java:211-230`), плюс ~6 общих секций (Appearance, Material, Placement, Instances, SaveDesignInfo, TextureCreation).
+
+Позиции, которые план не упоминает ни в этапах, ни в MVP, но которые видны в коде: печать (`swing/.../gui/print`, 39 файлов — многостраничный `Printable`-движок с покомпонентными посетителями, `PrintController.java:33`), декали, редактор пресетов (`PresetEditorDialog.java`, 96 КБ), guided tours (`swing/.../gui/help/tours`, 8 файлов), проверка обновлений базы двигателей (`swing/.../startup/MotorDatabaseUpdateChecker.java:37-110`), анализ рассеивания приземления и Монте-Карло (`LandingDispersionResultsDialog.java`, 43 КБ), таблица многоуровневого ветра, тёмная/светлая тема (`UITheme.java`, 83 КБ), сохранение размеров и позиций окон (`GUIUtil.java:557-625`).
+
+## 4. Карта Java-ядра
+
+Пакеты `core/src/main/java/info/openrocket/core` по назначению (число файлов — из каталога):
+
+| Назначение | Пакеты |
+|---|---|
+| Модель ракеты | `rocketcomponent` (65), `rocketcomponent.position`, `rocketvisitors`, `masscalc` (4), `material` |
+| Аэродинамика | `aerodynamics` (12), `aerodynamics.barrowman` (9), `aerodynamics.lookup` |
+| Симуляция | `simulation` (29), `simulation.montecarlo` (20), `simulation.listeners` (5), `simulation.extension*`, `simulation.customexpression` |
+| Двигатели | `motor` (10), `thrustcurve` (11+1), `database` (13), `database.motor` (4) |
+| Внешние модели среды | `models.atmosphere`, `models.gravity`, `models.wind` (по 4) |
+| Оптимизация | `optimization.*` (~35), `optimization.services` |
+| Файлы | `file.openrocket.importt` (50), `file.openrocket.savers` (34), `file.rocksim.*` (53), `file.rasaero.*` (22), `file.wavefrontobj*` (28), `file.svg.export` (7), `file.simplesax` (6) |
+| Пресеты | `preset.loader` (29), `preset.xml` (19), `preset` |
+| Документ и события | `document` (10), `document.events`, `document.attachments` |
+| Платформенное | `startup` (4) + `startup.providers` (5) + `startup.jij` (6), `preferences` (3), `logging` (9), `l10n` (7), `arch` |
+| Утилиты | `util` (65), `unit`, `formatting`, `gui.util` (1) |
+
+Что адаптер вызывает непосредственно:
+
+- **Загрузка/сохранение.** `GeneralRocketLoader(File).load()` → `OpenRocketDocument` (`core/.../file/GeneralRocketLoader.java:59`, `:74`), внутри определяет gzip/zip по магическим байтам (`:40-44`) и требует `DocumentLoadingContext` (`core/.../file/openrocket/importt/OpenRocketLoader.java:38`). Запись — `GeneralRocketSaver.save(File, OpenRocketDocument)` (`core/.../file/GeneralRocketSaver.java:74`) и `OpenRocketSaver.save(OutputStream, OpenRocketDocument, StorageOptions, WarningSet, ErrorSet)` (`core/.../file/openrocket/OpenRocketSaver.java:82`).
+- **Изменение дерева.** `RocketComponent.addChild(component, index[, trackStage])` (`RocketComponent.java:1931`, `:2006`) с `fireAddRemoveEvent`; уведомления идут через общий `ComponentChangeListener`, зарегистрированный в `RocketComponent.java:2620` и рассылаемый в `fireComponentChangeEvent` (`:2679`). Инвалидация кэшей — по `ModID` (`core/.../util/Monitorable.java:53`, `Rocket.getModID()` в `Rocket.java:237`), то есть пересчёты ленивые (`FlightConfiguration.updateActiveInstances()`, `FlightConfiguration.java:437`). Undo уже в ядре и без Swing: `undoHistory` в `document/OpenRocketDocument.java:96`, методы `startUndo`/`stopUndo`/`undo`/`redo` (`:683`, `:699`, `:846`, `:889`).
+- **Симуляция.** `Rocket.getFlightConfiguration(fcid)` (`Rocket.java:990`) → `new FlightConditions(config)` (`FlightConditions.java:94`) → `Simulation.simulate()` (`document/Simulation.java:516`) → `getSimulatedData()` (`:621`).
+- **База двигателей.** SQLite читается по JDBC (`core/.../database/motor/ThrustCurveMotorSQLiteDatabase.java:126`), загрузчик стартует из `CoreModule.startLoader()` (`core/.../startup/CoreModule.java:64`), синглтон доступен как `Application.getThrustCurveMotorSetDatabase()` (`startup/Application.java:97`).
+
+Где ядро перестаёт быть «чистым»: 18 мест с AWT/Swing. Инцидентные — `java.awt.geom` (`util/BoundingBox.java:3`, `rocketcomponent/FinSet.java:3`, `rocketcomponent/FreeformFinSet.java:3-4`) и значения цвета (`preferences/ApplicationPreferences.java:3`, `file/svg/export/SVGBuilder.java:17`, `preset/xml/BaseComponentDTO.java:3`). Настоящий GUI внутри ядра — в загрузчиках баз: `database/MotorDatabaseLoader.java:33-35` и `database/ComponentPresetDatabaseLoader.java:11-13` (`JDialog`/`JOptionPane`/`SwingUtilities`), плюс `gui/util/SimpleFileFilter.java:6`, наследующий `javax.swing.filechooser.FileFilter`, и `simulation/extension/example/CSVSave.java:9`. Ни рендеринга, ни канвы там нет, поэтому headless-работоспособность это не ломает, но зависимости `java.desktop` и одного swing-класса влечёт за собой.
+
+Требования к запуску сервиса: инъектор Guice обязателен (`startup/Application.java:52-108`), записываемый домашний каталог — `MotorDatabaseInitializer.initialize()` копирует `initial_motors.db` → `motors.db` на диске (`core/.../database/MotorDatabaseInitializer.java:62`), SQLite нужен реальный файл (`MotorDatabaseLoader.java:203`), загрузчики порождают собственные потоки (`AsynchronousDatabaseLoader.java:40-44`), а `initialize()` — глобальный `synchronized` синглтон с `static boolean initialized` и без обратного `shutdown` (`OpenRocketCore.java:27-28`, `:83`).
+
+## 5. Формат файлов
+
+Образец `lvl 2 rocket design.ork` — архив с одной записью `rocket.ork` и корневым элементом `<openrocket version="1.4" creator="OpenRocket 15.03">` (проверено распаковкой). Внутри `rocket`, `motorconfiguration` с `configid`, `referencetype` и вложенные `subcomponents` с позиционированием `<position type="bottom">` и материалами как атрибутами.
+
+Читается версий **1.0–1.11** (`core/.../file/openrocket/importt/DocumentConfig.java:60-61`), пишется всегда 1.11 как «минимальная версия, поддерживающая все возможности» (`core/.../file/openrocket/OpenRocketSaver.java:235-239`, атрибут ставится в `:99`). Неизвестная версия не фатальна: добавляется предупреждение и разбор продолжается (`importt/OpenRocketHandler.java:62-96`). **Неизвестный компонент не фатален, но теряется**: предупреждение и элемент игнорируется (`importt/ComponentHandler.java:38`, `importt/OpenRocketContentHandler.java:75`) — то есть round-trip веб → настолка будущим тегом молча теряет данные, и это надо закладывать в тесты совместимости.
+
+В архив кроме XML кладутся `preview.png`, `thumbnail.png`, изображения декалей в корне zip и встроенные двигатели `thrustcurves/<digest>.rse` (`core/.../file/GeneralRocketSaver.java:235`, `:243`, `:252`, `:266`, `:283`). Ссылка на вложение — по имени через `<attachment>` (`importt/AppearanceHandler.java:33-36`) и `ZipFileAttachmentFactory` (`GeneralRocketLoader.java:234-255`).
+
+## 6. 3D-архитектура и её перенос
+
+3D и Photo Studio целиком живут в `swing` (129 файлов в `gui/figure3d`), Java3D в исходниках не осталось — только LWJGL 3 и lwjgl3-awt (`swing/build.gradle:238-252`, версии заданы единообразно в `build.gradle` ext-блоке). «Двойственность» не Java3D/LWJGL, а 2D `RocketFigure` против 3D `RocketFigure3d`, переключаемых в `RocketPanel.java:179-181`.
+
+Что физически нужно перенести в браузер:
+
+1. **Оси и масштаб.** Матрицы конвертируют OpenRocket LHS (+X вдоль оси) в праворукую систему движка с переворотом Z и мировым масштабом, и это описание — авторитетный источник (`swing/.../figure3d/geometry/RocketMeshBuilder.java:441-476`), со спецслучаями: перекос стабилизатора считается вокруг передней точки комлевой хорды (`:463-467`), касательное смещение для TubeFinSet (`:471-475`).
+2. **Триангуляция стабилизатора.** JTS constrained Delaunay с контурными рёбрами (`swing/.../geometry/components/FinSetGenerator.java:19-20`), кривая комлевая кромка, облегающая произвольное родительское тело, плюс таб и галтель; файл — 1093 строки. Это самая сложная часть для JS-реализации: у Three.js нет эквивалента constrained Delaunay с контурными рёбрами из коробки.
+3. **Экземпляры, а не компоненты.** Рендерится не дерево, а `FlightConfiguration` активные экземпляры (`RocketMeshBuilder.java:117`, плюс `getExtraRenderInstances()` `:121-124`, пропуск невидимых `:300`), то есть кластеры, PodSet, параллельные ступени и выбранный двигатель влияют на геометрию.
+4. **Неразрывные тела.** `Coaxial` даёт кольцевые тела с плечами (`TransitionGenerator.java:61-70`), внутренние компоненты тоже мешатся, парашюты/стримеры/шпагаты рисуются как капсулы `MassObject` (`RocketMeshBuilder.java:490-492`), двигатель — по данных тяговой кривой (`MotorGenerator`, `:292-295`).
+
+Отсюда следует главный архитектурный выбор этапа 3, и он же — главная рекомендация этого документа: **меши на старте должен выдавать Java, а не JavaScript.** Причина в том, что двух согласованных генераторов нет (раздел 2.2), а расчётное ядро мешей не строит вовсе. Дешевле один раз вынести `RocketMeshBuilder` и генераторы из `swing` в общий модуль и отдать фронтенду треугольники, чем заново реализовывать 129 файлов на TS и потом искать расхождения с расчётом. Вариант «переписать на JS» остаётся правильным для более поздней офлайн-версии, когда стоимость уже окуплена.
+
+Усиливает эту рекомендацию то, что точка входа уже имеет нужную форму. `RocketMeshBuilder.buildSnapshot(rocket, renderingConfiguration)` — чистая функция без обращения к OpenGL: существующий тест `swing/src/test/java/info/openrocket/swing/gui/figure3d/geometry/RocketMeshBuilderTest.java:51` вызывает её из обычного `BaseTestCase` без тега `requires-live-opengl` (такие теги стоят только на пяти golden-тестах рендеринга и Photo Studio). Возвращаемый `RocketSceneSnapshot` уже разложен на записи `ComponentInstance`, `MotorInstance` и `ParticleEmitterPlan` с доступом по `getComponentInstances()`, `getMotorInstances()` и `getFlightConfigurationId()` (`swing/.../figure3d/geometry/RocketSceneSnapshot.java:24`, `:31`, `:48`, `:79-87`), а сам `Mesh` заявлен как не зависящий от API отрисовки и пригодный для экспорта (`Mesh.java:13`). То есть веб-адаптеру нужен не перенос рендерера, а JSON-сериализация уже готового снимка и переезд пакета `geometry` в модуль, доступный серверу.
+
+## 7. Офлайн-режим: аудит
+
+Что подтверждает идею gradual offline: ядро не требует дисплея, а настолка, наоборот, на headless-JVM отказывается стартовать (`swing/.../startup/SwingStartup.java:313-318`). В репозитории нет ни batch-режима, ни headless `main()` в продуктовом коде — существующие `main()` это утилиты (`utils/TestFunctionOptimizer.java:74`, `file/svg/export/SVGBuilder.java:402`, `database/UpdateBundledMotorDatabase.java:21`).
+
+Что тормозит перенос ядра в браузер:
+
+| Фактор | Почему мешает |
+|---|---|
+| Guice 7 | активное использование reflection при сборке инъектора |
+| ClassGraph + ASM | сканирование classpath для `@Plugin`-поиска (`core/.../plugin/PluginModule.java:18-52`) |
+| GraalJS/Truffle | интерпретатор JS внутри JVM; в браузере его смысл обнуляется |
+| sqlite-jdbc | нативный SQLite поверх JDBC (`ThrustCurveMotorSQLiteDatabase.java:126`) |
+| `java.prefs`, `java.desktop` | платформенные модули (`module-info.java:10`, `:18`) |
+| Дисковые записи | `motors.db` копируется в домашний каталог при старте (`MotorDatabaseInitializer.java:62`) |
+| Глобальный синглтон | один процесс = одна инициализация, без shutdown |
+
+Плагинная система устроена так, что офлайн её почти не касается: JAR-плаганы ищутся на classpath плюс свойство `openrocket.plugins` (`core/.../startup/jij/PluginClasspathProvider.java:19`, `:119-136`), легаси-`net.sf` переименовываются ASM'ом на старте (`core/.../plugin/JarMigrationHelper.java:24-40`), а вкладываются плагины как simulation extensions (`core/.../simulation/extension/SimulationExtensionProvider.java:7`). Связь со Swing ограничена семью файлами конфигураторов (`SwingSimulationExtensionConfigurator.java:10`, используется в `SimulationOptionsPanel.java:588`), поэтому веб-версии нужен не плагинный механизм, а JSON-схема параметров расширения. Подтверждает плановое «систему плагинов спроектировать отдельно»: перенести их автоматически нельзя.
+
+## 8. Спецификация API адаптера
+
+Контракт доменный, а не отражение классов ядра — ровно так, как требует план (раздел 5), и с учётом того, что имена `Component`/`Stage`/`ComponentGroup` в коде отсутствуют.
+
+| Операция | Что происходит в ядре | Примечание |
+|---|---|---|
+| `POST /projects` (загрузить `.ork`) | `GeneralRocketLoader.load()` | возвращает документ + предупреждения разбора |
+| `GET /projects/{id}/tree` | обход `Rocket`/`ComponentAssembly` | форма зависит от лётной конфигурации |
+| `PATCH /components/{id}` | сеттеры `RocketComponent` | ответ должен нести новые CG/CP/массу, а не только `ok` |
+| `POST /components` | `addChild` (`RocketComponent.java:1931`) | тип → класс берётся из карты `DocumentConfig.java:69-108` |
+| `GET /rocket/statics` | `MassCalculator` + `BarrowmanCalculator` | см. раздел 2.3; один вызов ради экономии пересчётов |
+| `POST /simulations` | `Simulation.simulate()` | асинхронная HTTP-обёртка, ядро блокирующее |
+| `GET /simulations/{id}/curve` | `FlightData` | пробы по времени, сжатие на сервере |
+| `GET /rocket/mesh?config=` | `RocketMeshBuilder` (рекомендация раздела 6) | треугольники + normal + UV + `surfaceID` |
+| `POST /projects/{id}/save` | `GeneralRocketSaver.save()` | всегда отдаёт версию 1.11 |
+
+Данные об ошибках: ядро уже оперирует `WarningSet`/`ErrorSet` (`OpenRocketSaver.java:82`), поэтому адаптеру не нужен собственный формат диагностики — предупреждения ядра и есть пользовательские предупреждения.
+
+Тестовая база для сверки «веб считает как настолка» почти бесплатна: Guice-бутстрап `BaseTestCase` (`core/src/test/java/info/openrocket/core/util/BaseTestCase.java:19-26`), готовые ракеты в `TestRockets` (`core/src/main/java/info/openrocket/core/util/TestRockets.java:72` — фабрика лежит в main-исходниках), пример полной симуляции в `core/src/test/java/info/openrocket/core/simulation/BansheeMk2SimulationTest.java:26-57`, аэродинамика — `BarrowmanCalculatorTest.java:48-53`, разбор `.ork` — `ExampleFilesTest.java`. Ни окна, ни OpenGL для этого не нужно.
+
+## 9. Структура и оценка
+
+### 9.1 Размещение
+
+Веб-часть живёт в этом же репозитории (решение принято), поэтому предлагаемая структура: `web/app` (TypeScript + Three.js), `web/api` (новый Java-модуль адаптера поверх `core`), `web/docs` (этот документ), плюс Gradle-модуль `:web-api` в `settings.gradle` рядом с `:core` и `:swing`. Копию сборки ядра избегаем: `core` уже публикуется, и его версия вычитывается из `core/src/main/resources/build.properties` (`build.gradle` в корне, `version = buildProperties['build.version']`).
+
+Минус общего репозитория, который надо принять осознанно: релизный цикл фронтенда связывается с циклом ядра, а сборка тянет git-подмодуль `openrocket-database` (`core/resources-src/datafiles/openrocket-database`, `.gitmodules`), который копируется в ресурсы зада `externalComponentsCopy`.
+
+### 9.2 Оценка против плана
+
+Оценки плана в человеко-месяцах и моя правка после чтения кода:
+
+| Этап плана | План | Поправка | Причина поправки |
+|---|---|---|---|
+| Аудит и концепция | 1–2 | подтверждается | это и есть данный документ |
+| Backend и интеграция ядра | 2–3 | **3–5** | адаптер сам собирает статику (2.3), нет headless `main`, асинхронные загрузчики баз, записываемый том под `motors.db`, изоляция графа объектов на запрос, сериализация ~23 типов компонентов |
+| Интерфейс и редактор | 4–6 | подтверждается | ~23 формы параметров + ~6 общих секций, но зато undo/redo уже в ядре (`OpenRocketDocument.java:683-889`) |
+| 3D и 2D | 3–5 | **5–8** при меши из Java / **8–12** при переписывании на TS | раздел 2.2 и 6: общей геометрийной спецификации нет |
+| Симуляции | 2–4 | подтверждается | блокирующий API + `SimulationListener` |
+| Файлы и библиотеки | 1,5–3 | подтверждается | формат зрелый; закладывать тесты на потерю неизвестных тегов (раздел 5) |
+| Офлайн | 3–6 | **4–8** или отложить | раздел 7: сервисная обвязка ядра |
+| Тестирование | 3–5 | подтверждается | харнес уже существует (раздел 8) |
+| **Итого** | 19,5–34 | **24,5–40** | planning-бюджет 30–45 |
+
+Честный процент готовности самого плана: архитектурные решения подтверждаются кодом примерно на 75% (ядро действительно изолируется и публикуется, физику переписывать не нужно), оценки этапа 3 и состава MVP — примерно на 40% (не учтены две генерации геометрии, печать, декали, редактор пресетов и немодальная панель параметров), а раздел «офлайн через TeaVM» — на 20%, поскольку не проверен запуском.
+
+### 9.3 Что делать первым
+
+Приоритет — снять риск, а не построить экраны. Состояние на 18.12.2026 (проверки — раздел 11):
+
+1. **Прототип меши из Java — сделан в форме прогона, раздел 12.** Гипотеза подтверждена на реальном файле пользователя; из механики осталось превратить снимок в HTTP-ответ (JSON или бинарные буферы) и решить, живёт ли сериализация в `:web-api` или в перенесённом пакете.
+2. **Headless-прогон расчёта — сделано.** `OpenRocketCoreTest` (32 теста) стартует ядро, грузит базы, читает примеры `.ork` и считает симуляции без окна; численные ожидания для конкретного файла пользователя остаются незафиксированными.
+3. **Ява на машине — сделано.** Temurin JDK 17.0.21.1+2, portable-раскладка в `C:\Users\user\.jdks\jdk-17`, та же минорная линейка, что в CI (`.github/workflows/build.yml`, `Setup JDK 17`).
+4. **Решение по плагинам и печати** — отложить до MVP, но зафиксировать как отдельные проектные задачи, а не как «перенесётся само».
+
+## 10. Что осталось непроверенным
+
+- **TeaVM не запускался.** Вывод о стоимости офлайна построен на составе зависимостей и на предупреждении самого TeaVM; эмпирический прогон одного расчётного сценария — открытая работа (пункт 8 раздела 9 плана).
+- **Полный прогон тестов — частично.** Зелёные: `:core:test --tests OpenRocketCoreTest` (32 теста), `:swing:test --tests RocketMeshBuilderTest` (8) и полный `:swing:test` (522 теста за 3 м 3 с, live-OpenGL исключён флагом CI). Не гонялись: полный `:core:test`, checkstyle, SpotBugs и JaCoCo-порог 0.6.
+- **Числа пакетов** получены подсчётом файлов и сверены выборочно (795/575/35/129/39 перепроверены отдельно); они описывают порядок величины, а не гарантию на следующий коммит.
+- **Производительность на Android-планшетах** не измерялась; нагрузочные испытания этапа 7 остаются открытым вопросом плана.
+- **В браузере проверено только изображение.** Рендер подтверждён headless Chrome на двух файлах и одном разрешении; движение мышью, зум и загрузка локального `.ork` остались непроверенными (раздел 13).
+
+## 11. Проверено прогонном на этой машине
+
+Окружение: Temurin JDK 17.0.21.1+2 (portable, `C:\Users\user\.jdks\jdk-17`), Gradle 9.8.2 из обёртки, Windows, без прав администратора. Команда — `gradlew --no-daemon --console=plain :core:test --tests "info.openrocket.core.startup.OpenRocketCoreTest"`, результат `BUILD SUCCESSFUL`, 32 теста за 17,3 с; полная сборка 13 мин 8 с, из которых почти всё — загрузка дистрибутива Gradle и зависимостей (кэша `~\.gradle` до этого не было).
+
+Что этим закрывается:
+
+- **Ядро работает headless.** Guice-инъектор, `Translator`, `ApplicationPreferences`, DAO пресетов и база двигателей собираются и работают без окна и без дисплея; повторный вызов `initialize()` идемпотентен (`testDoubleInitializeIsIdempotent`).
+- **База ThrustCurve читается из SQLite**: 1528 двигателей, 1942 тяговых кривых, 44429 точек данных — при том, что `datafiles/thrustcurves/thrustcurves.db` в ресурсах отсутствует. Значит, достаточно поставляемого `initial_motors.db` (2,5 МБ), а задача `serializeEngines` нужна только для пересоздания полной базы. Для веб-бэкенда это различие важно: записываемый том нужен под `motors.db` в домашнем каталоге, а не под пересборку ресурсов.
+- **Загрузка и симуляция примеров без GUI.** `testSimulateAllExampleFiles` (7,9 с), плюс двухступенчатая, трёхступенчатая и кластерная ракеты читаются и считаются; компонентные пресеты наполнены (`testComponentPresetDatabaseHasBodyTubes`).
+
+**Меши строятся без OpenGL — проверено отдельным прогоном.** `:swing:test --tests RocketMeshBuilderTest` → `BUILD SUCCESSFUL`, 8 тестов за 6,4 с (сборка 1 мин 52 с). Тест собирает `TestRockets.makeClusterPods()` и сравнивает меш-снимки, канат стабилизатора, касательную установку TubeFin и разбиение поверхностей по appearance — всё в обычном JVM без дисплея. Это самое дешёвое подтверждение рекомендации раздела 6: генератор геометрии пригоден как серверный поставщик треугольников, а `:swing:extractLwjglNatives` при этом отрабатывает, но канвы не создаёт.
+
+Замечание наблюдателя: компиляция `swing` выдаёт `warning: using incubating module(s): jdk.incubator.vector`, которого нет в исходниках и в `.gradle`-файлах (0 совпадений по репозиторию) — он приходит с module path вместе с зависимостями `swing`. Практического запрета для адаптера это не создаёт, но при переносе пакета `geometry` в общий модуль стоит убедиться, что он не наследует эту инкубаторную зависимость.
+
+Побочные наблюдения прогона, полезные для адаптера:
+
+- Поток `DatabaseLoadingThread` дописал лог уже после того, как тесты завершились — загрузчики баз переживают конец вызова, что подтверждает асинхронность `CoreModule.startLoader()` и обязательность `blockUntilLoaded()` на старте сервиса, иначе первый запрос к базе двигателей уйдёт в пустой набор.
+- Задача `:core:externalComponentsCopy` копирует 16 `.orc`-файлов базы компонентов из git-подмодуля в ресурсы, поэтому клон без `git submodule init` не собирается (`externalComponentsValidate` в `core/build.gradle`) — это надо помнить при сборке веб-бэкенда в контейнере.
+- Компиляция ядра даёт предупреждения о deprecated и unchecked API, но checkstyle/SpotBugs при `:core:test` не выполняются; полный `check` оставлен на CI.
+
+## 12. Прототип «меши из Java» на месте
+
+Решение зафиксировано: пакет `figure3d/geometry` остаётся в `swing`, а новый Gradle-модуль `:web-api` (`web/api`, подключён в `settings.gradle`) зависит от `:core` и `:swing` целиком. Проверка — `MeshReport.summarize(Rocket)` (`web/api/src/main/java/info/openrocket/webapi/MeshReport.java`), который вызывает `RocketMeshBuilder.buildSnapshot` и считает результат; OpenGL-канва не создаётся. Прогон на `lvl 2 rocket design.ork` (формат 1.4): `BUILD SUCCESSFUL`, `MeshReportTest` зелёный, 11 с.
+
+Результат для этого файла: **7 экземпляров компонентов, 1 экземпляр двигателя, 5 уникальных мешей, 5823 вершины, 8448 треугольников**, границы `0..35.176` по оси и `±3.324` поперёк в единицах сцены (`RenderingConstants.WORLD_SCALE = 20.0`, `swing/.../constants/RenderingConstants.java:45`, то есть ≈1,76 м по оси и ≈0,33 м поперёк). Поперечное число — размах стабилизаторов, а не корпус: в XML этого файла `<radius>0.0562</radius>`, то есть корпус 112 мм, а длины компонентов (0.45 + 1.2192 + …) и дают ≈1,76 м по оси. Число уникальных мешей меньше числа экземпляров — переиспользование меша между экземплярами работает и извне модуля. Это годится как оценка полезной нагрузки: при упакованном layout'е `Vertex.FLOATS_PER_VERTEX = 9` (`swing/.../geometry/Vertex.java:28`) это ≈210 КБ вершин и ≈100 КБ индексов на конфигурацию в бинарном виде, поэтому JSON из чисел с плавающей точкой стоит заменять типизированными буферами, иначе ответ раздуется в разы.
+
+Цену решения «на месте» пришлось платить в трёх местах, и это стоит зафиксировать, потому что каждая новая потребующая сторона наступит на то же:
+
+1. **`swing` не экспортировал ни одного пакета.** `swing/src/main/java/module-info.java` объявлен как `open module` с `requires`/`uses`/`provides`, но без единого `exports`, поэтому `figure3d.geometry` из другого модуля просто не виден. Пришлось добавить `exports info.openrocket.swing.gui.figure3d.geometry;` и `exports ...figure3d.scene.properties;` — единственная правка в upstream-исходники в этом прототипе. Побочный плюс: остальная настолка осталась инкапсулирована, что и требовалось принципом «не пускать фронтенд внутрь ядра».
+2. **Новый subproject обязан быть JPMS-модулем.** Корневой `build.gradle:164` вызывает `modularity { }` для всех `subprojects` безусловно, а расширение плагин создаёт только когда у проекта есть `module-info.java`; без него конфигурация падает с `Could not find method modularity()`.
+3. **Замыкание модулей рантайма требует повторяемой настройки.** Загрузочный слой разрешает весь граф `requires` ядра, поэтому `:web-api` пришлось заново объявить маппинг имени из `core/build.gradle` (`org.gradlex.extra-java-module-info`, `obj-0.4.0.jar` → `de.javagl.obj`) и отдельно указать `org.joml:joml:1.10.9`, который `swing` держит как `implementation` и не отдаёт потребителям.
+
+Отсюда практический вывод: если модулей вокруг ядра станет больше одного, маппинг `extra-java-module-info` и объявление `joml` надо поднять в корневой `subprojects`, иначе они будут дублироваться в каждом новом модуле. Отдельно отмечу, что предупреждение `jdk.incubator.vector` дошло до компиляции `:web-api`, так что инкубаторная зависимость всё-таки передаётся потребителям `swing` — вопрос из раздела 11 на этом закрывается в пользу «наследуется».
+
+### 12.1 OBJ как доказательство геометрии
+
+Задача `:web-api:meshReport` (`main` без аргументов, пути по умолчанию разрешаются от каталога модуля) пишет `web/api/build/web-api/mesh.obj`: **8448 треугольников, 640 КБ текста**, групп 8 — `TrapezoidFinSet` ×4, `NoseCone`, `BodyTube`, `InnerTube`, `Motor`. Счётчики сходятся с отчётом снимка до единицы: `v=5823`, `vn=5823`, `f=8448` против `vertices=5823`, `triangles=8448`. Четыре группы стабилизаторов при пяти уникальных мешах на семь экземпляров компонентов — это работающее раскрытие экземпляров лётной конфигурации вместе с переиспользованием меша.
+
+Текстовый OBJ при этом весит вдвое больше оценённого бинарного транспорта (640 КБ против ≈310 КБ), что и раньше указывало на типизированные буферы как на формат отдачи.
+
+### 12.2 Порядок экземпляров в снимке неустойчив
+
+Два прогона одного и того же кода на одном и том же файле дали разные байтовые последовательности (640054 и 637026 байта) при одинаковых счётчиках: различился **порядок групп**. Причина в коде ядра: `InstanceMap` — это `ConcurrentHashMap<RocketComponent, ArrayList<InstanceContext>>` (`core/.../rocketcomponent/InstanceMap.java:15`), а `RocketComponent.hashCode()` возвращает `id.hashCode()` (`RocketComponent.java:2874`), то есть порядок обхода зависит от GUID, назначаемого при загрузке, а не от позиции компонента.
+
+Практическое следствие для адаптера: порядок экземпляров в `RocketSceneSnapshot` нельзя ни кэшировать, ни сравнивать между запросами, пока он не отсортирован по устойчивому ключу (имя и путь компонента, либо сам `id`). Тест «снимок побайтово равен эталону» на этом фронте был бы дрейфующим, а клиент, полагавшийся на порядок групп, получал бы перестановку материалов без всякого изменения конструкции.
+
+### 12.3 Локаль вывода
+
+Вывод `main` подхватывает локаль хоста: в CLI это оказался `ru_RU`, из-за чего границы печатались как `[0,000,-3,324,...]`, тогда как тесты всегда видели точки — корневой `build.gradle` принудительно ставит тестовому JVM `user.language=en`. Отчёт теперь форматируется через `Locale.US`. Это же замечание относится к будущему сервису: локаль надо фиксировать явно, иначе форматирование чисел и дат в ответах будет зависеть от того, под какой учётной записью поднялся процесс.
+
+## 13. Браузер: .ork открывается и виден глазами
+
+Запускается `:web-api:runServer` и открывается `http://127.0.0.1:8081/`. Сервер — `MeshServer` на встроенном `jdk.httpserver` (контексты `/` для страницы, `/api/mesh` для геометрии, `/api/health` для диагностики, исполнитель из двух потоков); страница — `web/api/web/index.html` и `app.js` на Three.js 0.169.0 через importmap с unpkg, orbit-управление рукописное (pointer + wheel), чтобы не тащить `OrbitControls` вторым модулем.
+
+Тело ответа `/api/mesh` — big-endian `ORM1`: магия, int32 `vertexCount`, int32 `indexCount`, float32 `boundsMin[3]`, float32 `boundsMax[3]`, float32 позиции, float32 нормали, uint32 индексы. Девять float на вершину, как в `Vertex.FLOATS_PER_VERTEX`, то есть ровно те ≈310 КБ, что предсказывал раздел 12.
+
+Проверка сделана браузером, а не curl'ом: headless Chrome (`--headless=new --virtual-time-budget=20000`) снял скриншот и `--dump-dom`. В дампе виден `<canvas data-engine="three.js r169" width="1258" height="621">` и строка статуса `5823 вершин / 8448 треугольников`, на скриншоте — ракета целиком (обтекатель, корпус, стабилизаторы). Значит, модуль загрузился из CDN, парсер отработал и WebGL действительно что-то нарисовал.
+
+Числа, сошедшиеся до байта: `lvl 2 rocket design.ork` → 5823 вершины, 8448 треугольников, 241164 байта ответа (4+4+4+6·4+5823·9·4+25344·4), границы `0…35.1758` по оси и `±3.324` поперёк в единицах сцены. Второй файл — `core/src/main/resources/datafiles/examples/Three stage low power rocket.ork` → 22590 вершин, 26664 треугольника, 862164 байта, и он же отрендерился по `?file=`.
+
+Оба найденных на этом этапе бага видны были только глазами, curl их не показал:
+
+1. границы не накапливались, и заголовок отвечал `X-Mesh-Bounds: Infinity,…,-Infinity,…`; теперь `min.min(position)`/`max.max(position)` считаются в том же проходе `MeshBuffers.append`.
+2. сервер писал в поле `indexCount` число треугольников (`indices.length / 3`), а клиент читал это поле как число индексов и рисовал треть геометрии — 2816 вместо 8448, ракета выглядела обрубком. Сейчас поле означает именно число индексов, а парсер после чтения проверяет `view.byteLength === offset`, чтобы расхождение раскладки падало явной ошибкой, а не молча рисовало огрызок.
+
+Отдельно про URL: `jdk.httpserver` отвергает обратную косую черту в URI ещё до обработчика (`400 Bad request URI`), поэтому путь в `?file=` обязан быть percent-encoded. Страница кодирует сама через `encodeURIComponent`, но написанный от руки `?file=D:\…` даст 400. Страница читает `?file=` из собственного адреса, так что ссылка на конкретную модель получается разделимой.
+
+Что этот этап ещё не доказывает: orbit и зум колесом проверены только кодом (headless не двигает мышью), ничего не проверялось под параллельными запросами и с кэшированием статики (`no-store` сейчас запрещает кэш совсем). Регрессия на этой контрольной точке: `:web-api:test` → `BUILD SUCCESSFUL`, 12 с.
+
+### 13.1 Файл можно принести с собой
+
+Читать путь с диска сервера удобно для отладки, но браузер своего пути не знает, поэтому `/api/mesh` принимает ещё и `POST` с телом из байтов `.ork` (не multipart — `fetch` отдаёт `File` как тело как есть): сервер пишет во временный файл с суффиксом `.ork`, грузит его тем же `GeneralRocketLoader` и удаляет в `finally`. Проверено curl'ом: тот же `lvl 2 rocket design.ork`, переданный телом, отвечает байт в байт как и GET по пути — `241164` байта, `X-Mesh-Vertices: 5823`, `X-Mesh-Triangles: 8448`; тело, которое не `.ork`, получает `400` с текстом ошибки вместо стека. После этой правки `:web-api:test` прогнан заново — `BUILD SUCCESSFUL`.
+
+Страница при выборе файла в `<input type="file">` шлёт именно `POST`, а текстовое поле остаётся для пути на сервере; сам диалог выбора ещё не нажимали живьём, так что эта ветка проверена только curl'ом и дампом DOM.

@@ -7,3 +7,5 @@ rootProject.name = 'info.openrocket'
 
 include ':core'
 include ':swing'
+include ':web-api'
+project(':web-api').projectDir = file('web/api')

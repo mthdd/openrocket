@@ -1,0 +1,45 @@
+// Depends on the whole Swing module on purpose: figure3d/geometry stays where it is,
+// see web/docs/technical-research.md, section 6.
+plugins {
+	id 'java'
+	// Mirrors core/build.gradle: the boot layer resolves the full module closure of
+	// info.openrocket.core, so jars without a module name need the same mapping here.
+	id 'org.gradlex.extra-java-module-info' version '1.14.2'
+}
+
+extraJavaModuleInfo {
+	failOnMissingModuleInfo = false
+	skipLocalJars = true
+	automaticModule('obj-0.4.0.jar', 'de.javagl.obj')
+}
+
+dependencies {
+	implementation project(':core')
+	implementation project(':swing')
+	// Pinned to the version Swing uses (swing/build.gradle); Swing does not expose it transitively.
+	implementation 'org.joml:joml:1.10.9'
+}
+
+// The sample design is an untracked file at the repository root, so the test that uses it
+// skips rather than fails when the file is absent.
+tasks.withType(Test).configureEach {
+	systemProperty 'openrocket.sampleFile', rootProject.file('lvl 2 rocket design.ork').absolutePath
+}
+
+// Writes build/web-api/mesh.obj from the sample design; pass --args to point at another file.
+tasks.register('meshReport', JavaExec) {
+	group = 'reporting'
+	description = 'Builds a Wavefront OBJ from the RocketSceneSnapshot of a design.'
+	dependsOn tasks.named('classes')
+	mainClass = 'info.openrocket.webapi.MeshReport'
+	classpath = sourceSets.main.runtimeClasspath
+}
+
+// Blocks until stopped; run it in the background and open http://127.0.0.1:8081/.
+tasks.register('runServer', JavaExec) {
+	group = 'application'
+	description = 'Serves /api/mesh and the browser page on 127.0.0.1:8081.'
+	dependsOn tasks.named('classes')
+	mainClass = 'info.openrocket.webapi.MeshServer'
+	classpath = sourceSets.main.runtimeClasspath
+}

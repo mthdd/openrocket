@@ -8,6 +8,9 @@ import info.openrocket.swing.gui.scalefigure.caliper.snap.TubeFinSetSnapProvider
 open module info.openrocket.swing {
 	requires transitive info.openrocket.core;
 
+	exports info.openrocket.swing.gui.figure3d.geometry;
+	exports info.openrocket.swing.gui.figure3d.scene.properties;
+
 	uses javax.script.ScriptEngineFactory;
 	uses javax.script.ScriptEngine;
 	uses javax.script.Bindings;
