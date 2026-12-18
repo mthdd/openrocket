@@ -143,6 +143,18 @@ final class MotorPanel {
 		return component instanceof MotorMount mount && mount.isMotorMount();
 	}
 
+	/**
+	 * Обозначение мотора, который нашёлся бы по тем же признакам, что и в {@link #assign} — для подписи
+	 * позиции отмены. Назначение приходит по digest'у, а человек в подсказке должен увидеть «Dart», а не
+	 * пустоту.
+	 *
+	 * @return обозначение найденного мотора, или {@code null}, если он не нашёлся
+	 */
+	static String label(String digest, String manufacturer, String designation) {
+		Motor motor = find(digest, manufacturer, designation);
+		return motor == null ? null : motor.getDesignation();
+	}
+
 	/** Одна строка списка: мотор и задержка, с которой он в этой строке предлагается. */
 	private record Option(Motor motor, double delay) {
 	}

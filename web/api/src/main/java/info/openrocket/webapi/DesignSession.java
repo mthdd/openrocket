@@ -159,6 +159,7 @@ final class DesignSession {
 	 * The copy arrives without flight data, so its row reads as not yet calculated until it is flown.
 	 */
 	synchronized Simulation duplicateSimulation() {
+		undoPosition("duplicate " + selectedSimulation().getName());
 		Simulation original = selectedSimulation();
 		int index = document.getSimulationIndex(original);
 		Simulation copy = original.copy();
@@ -191,6 +192,9 @@ final class DesignSession {
 	 *                                  design does not carry
 	 */
 	synchronized boolean setCondition(String name, String value) {
+		if (!"simulation".equals(name)) {
+			undoPosition("условие «" + name + "»");
+		}
 		Simulation simulation = selectedSimulation();
 		SimulationOptions options = simulation.getOptions();
 		switch (name) {
@@ -322,7 +326,11 @@ final class DesignSession {
 	 */
 	synchronized boolean setComponentField(String id, String name, String value) {
 		RocketComponent component = findComponent(id);
-		return component != null && ComponentPanel.of(component).set(name, value);
+		if (component == null) {
+			return false;
+		}
+		undoPosition("поле «" + name + "» у «" + component.getName() + "»");
+		return ComponentPanel.of(component).set(name, value);
 	}
 
 	/**
@@ -344,7 +352,8 @@ final class DesignSession {
 				+ ",\"addable\":" + ComponentPalette.optionsJson(component)
 				+ ",\"motor\":" + MotorPanel.json(component, flightConfigurationId(), null)
 				+ ",\"dimensions\":" + dimensionsJson()
-				+ ",\"stats\":" + stats.toJson() + "}";
+				+ ",\"stats\":" + stats.toJson()
+				+ ",\"undo\":" + undoJson() + "}";
 	}
 
 	/**
@@ -369,6 +378,8 @@ final class DesignSession {
 	synchronized String setMotor(String id, String digest, String manufacturer, String designation, double delay) {
 		String mount = mountId(id);
 		requireComponent(mount);
+		String label = MotorPanel.label(digest, manufacturer, designation);
+		undoPosition("мотор «" + (label == null ? "?" : label) + "» в «" + findComponent(mount).getName() + "»");
 		String refusal = MotorPanel.assign(findComponent(mount), flightConfigurationId(), digest, manufacturer,
 				designation, delay);
 		if (refusal != null) {
@@ -398,7 +409,9 @@ final class DesignSession {
 	 * @return the tree id of the new component, which is what the page then selects
 	 */
 	synchronized String addComponent(String parentId, String type) {
-		return MeshBuffers.treeId(ComponentPalette.create(type, requireComponent(parentId)));
+		RocketComponent parent = requireComponent(parentId);
+		undoPosition("добавить «" + type + "» в «" + parent.getName() + "»");
+		return MeshBuffers.treeId(ComponentPalette.create(type, parent));
 	}
 
 	/**
@@ -413,8 +426,70 @@ final class DesignSession {
 		if (parent == null) {
 			throw new IllegalArgumentException("the rocket itself cannot be removed");
 		}
+		undoPosition("удалить «" + component.getName() + "»");
 		parent.removeChild(component);
 		return MeshBuffers.treeId(parent);
+	}
+
+	/**
+	 * Отменяет последнее изменение дизайна — ровно то, что делает панель настолки: ядро помнит и дерево
+	 * компонентов, и симуляции, поэтому отмена возвращает и числа, и строки списка.
+	 *
+	 * <p>Выбранный компонент после отмены может исчезнуть (так отмена добавленной детали и выглядит),
+	 * поэтому отчёт отдаётся о нём, если он ещё есть, иначе о самой ракете — страница в обоих случаях
+	 * перерисовывается по ответу, а не по тому, что было выбрано до нажатия.</p>
+	 *
+	 * @return отчёт о компоненте, которого отмена касалась, либо {@code null}, если отменять нечего
+	 */
+	synchronized String undo(String id) {
+		if (!document.isUndoAvailable()) {
+			return null;
+		}
+		document.undo();
+		return reportOfTouched(id);
+	}
+
+	/** Возвращает то, что отменили. @return отчёт о компоненте или {@code null}, если возвращать нечего */
+	synchronized String redo(String id) {
+		if (!document.isRedoAvailable()) {
+			return null;
+		}
+		document.redo();
+		return reportOfTouched(id);
+	}
+
+	/**
+	 * Отчёт о компоненте, которого касался шаг истории: узел «двигатель» — это не компонент, а часть
+	 * монтa, поэтому суффикс снимается, а если компонента после отмены вовсе нет (так отменяется
+	 * добавленная деталь), отчёт отдаётся о самой ракете.
+	 */
+	private String reportOfTouched(String id) {
+		String known = mountId(id);
+		return componentReportJson(findComponent(known) == null ? "" : known);
+	}
+
+	/**
+	 * Состояние кнопок отмены: можно ли отменить и вернуть, и что именно — ядро хранит подпись позиции,
+	 * и страница показывает её подсказкой, чтобы «Отменить» не было вслепую.
+	 */
+	String undoJson() {
+		return "{\"canUndo\":" + Json.bool(document != null && document.isUndoAvailable())
+				+ ",\"canRedo\":" + Json.bool(document != null && document.isRedoAvailable())
+				+ ",\"undo\":" + Json.string(document == null || document.getUndoDescription() == null
+				? "" : document.getUndoDescription())
+				+ ",\"redo\":" + Json.string(document == null || document.getRedoDescription() == null
+				? "" : document.getRedoDescription()) + "}";
+	}
+
+	/**
+	 * Позиция отмены <em>до</em> изменения: ядро снимает состояние дизайна в момент вызова, и позиция,
+	 * поставленная после правки, отменяла бы уже следующую. Повторные вызовы без изменений ядро схлопывает,
+	 * поэтому их можно ставить на каждом пути, который что-то меняет, не глядя, изменилось ли на самом деле.
+	 */
+	private void undoPosition(String description) {
+		if (document != null) {
+			document.addUndoPosition(description);
+		}
 	}
 
 	/** Finds a component by the identifier {@link #treeJson()} hands out; the rocket itself is {@code ""}. */
@@ -452,6 +527,7 @@ final class DesignSession {
 	synchronized boolean setDimension(String name, double value) {
 		for (Dimension dimension : dimensions) {
 			if (dimension.name().equals(name)) {
+				undoPosition("размер «" + dimension.label() + "»");
 				dimension.setter().accept(Math.max(dimension.min(), Math.min(dimension.max(), value)));
 				return true;
 			}

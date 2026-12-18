@@ -12,6 +12,7 @@ import java.util.Arrays;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -485,6 +486,44 @@ class DesignSessionTest {
 				"a motor the database does not have is refused, not silently ignored");
 		assertFalse(session.motorJson(idOf(tree, "NoseCone"), "").contains("\"mount\":true"),
 				"a nose cone holds no motor, so it is not offered a motor row");
+	}
+
+	/**
+	 * Undo and redo of the open design. The history is the core's, including its simulations, so the bar
+	 * is exact: undoing a dimension must bring back the numbers it had, to the last digit, and redoing it
+	 * must take them away again — a design that came back <em>close</em> to what it was would be a design
+	 * silently rewritten.
+	 */
+	@Test
+	void undoReturnsTheNumbersAndRedoTakesThemAgain() throws Exception {
+		String path = System.getProperty("openrocket.twoStageFile");
+		Path twoStage = path == null ? null : Path.of(path);
+		Assumptions.assumeTrue(twoStage != null && Files.isReadable(twoStage), "two-stage design not present: " + path);
+
+		DesignSession session = new DesignSession();
+		session.open(twoStage);
+		assertNull(session.undo(""), "a design just opened has nothing to undo");
+
+		double massBefore = session.stats().massKg();
+		double apogeeBefore = session.simulate().apogeeM();
+		assertTrue(session.setDimension("bodyTubeLength", 0.001), "the sample design should have a body tube");
+		double massChanged = session.stats().massKg();
+		double apogeeChanged = session.simulate().apogeeM();
+		assertNotEquals(massBefore, massChanged, "the dimension must have moved the design");
+		assertTrue(session.undo("").contains("\"undo\":{"), "every report names the state of the buttons");
+		assertEquals(massBefore, session.stats().massKg(), 1e-9, "undo brings the mass back exactly");
+		assertEquals(apogeeBefore, session.simulate().apogeeM(), 1e-9, "and the flight is the flight it was");
+
+		session.redo("");
+		assertEquals(massChanged, session.stats().massKg(), 1e-9, "redo takes the change back");
+		assertEquals(apogeeChanged, session.simulate().apogeeM(), 1e-9, "and flies it again");
+
+		assertTrue(session.setComponentField(idOf(session.treeJson(), "BodyTube"), "length", "0.02"));
+		double lengthAfter = session.stats().massKg();
+		session.undo("");
+		assertEquals(massChanged, session.stats().massKg(), 1e-9,
+				"a field typed in the panel is undone as exactly as a slider");
+		assertNotEquals(lengthAfter, session.stats().massKg(), "and the change was there to be undone");
 	}
 
 	/** The mount of the first motor part in the tree, which is the row the page would have opened. */

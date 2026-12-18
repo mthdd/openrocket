@@ -5,6 +5,8 @@ const inputEl = document.getElementById('file');
 const uploadEl = document.getElementById('upload');
 const loadButton = document.getElementById('load');
 const saveButton = document.getElementById('save');
+const undoButton = document.getElementById('undo');
+const redoButton = document.getElementById('redo');
 const controlsEl = document.getElementById('controls');
 const statsEl = document.getElementById('stats');
 const treeEl = document.getElementById('tree');
@@ -303,6 +305,7 @@ async function renderComponentPanel(id) {
 			return;
 		}
 		addableTypes = answer.addable ?? [];
+		setUndoState(answer.undo);
 		drawParams(answer.component);
 	} catch (error) {
 		addableTypes = [];
@@ -1297,6 +1300,7 @@ async function redrawAfterChange(answer, started, rereadPanel = false) {
 
 	renderStats(answer);
 	renderControls(answer.dimensions);
+	setUndoState(answer.undo);
 	const data = await fetchMesh();
 	parts = await fetchTree();
 	applyMesh(data, parts);
@@ -1318,9 +1322,65 @@ async function redrawAfterChange(answer, started, rereadPanel = false) {
 		+ ` · всего ${Math.round(performance.now() - started)} мс`);
 }
 
+/**
+ * Кнопки отмены по состоянию сервера: ядро знает, есть ли что отменять и что именно, и подпись позиции
+ * уходит в подсказку — «Отменить» вслепую на телефоне означает «нажми и посмотри».
+ */
+function setUndoState(state) {
+	if (!state) {
+		undoButton.disabled = true;
+		redoButton.disabled = true;
+		undoButton.title = '';
+		redoButton.title = '';
+		return;
+	}
+	undoButton.disabled = !state.canUndo;
+	redoButton.disabled = !state.canRedo;
+	// Ядро отдаёт подпись позиции равной null, когда шаг истории есть, а подписать ему нечего (например,
+	// сразу после отмены). Пустая подсказка на телефоне читается как «кнопка сломалась», поэтому у неё
+	// есть нейтральный текст.
+	undoButton.title = state.undo || 'прежнее состояние';
+	redoButton.title = state.redo || 'следующее состояние';
+}
+
+/**
+ * Один шаг назад или вперёд. Ответ — тот же отчёт, что после правки, поэтому и перерисовка общая. Если
+ * сервер говорит, что шагать некуда, это не ошибка: кнопка лишь успела быть нажатой, пока состояние
+ * не дошло до страницы.
+ */
+async function undoRedo(path, caption) {
+	const started = performance.now();
+	try {
+		const response = await fetch(`${path}?component=${encodeURIComponent(selectedId ?? '')}`,
+			{ method: 'POST' });
+		if (response.status === 409) {
+			setUndoState(null);
+			setStatus(await response.text());
+			return;
+		}
+		if (!response.ok) {
+			setStatus(await response.text(), true);
+			return;
+		}
+		const answer = await response.json();
+		// Отмена может вернуть компонент, которого выбор уже не имеет (добавленную деталь отменили),
+		// поэтому выбор берётся из ответа, а не остаётся тем, что было до нажатия.
+		if (answer.component) {
+			selectedId = answer.component.id;
+			setUrlParam('sel', selectedId);
+		}
+		await redrawAfterChange(answer, started, true);
+		setStatus(`${caption} · ${Math.round(performance.now() - started)} мс`);
+	} catch (error) {
+		setStatus(`ошибка: ${error.message}`, true);
+	}
+}
+
 async function loadModel(path) {
 	loadButton.disabled = true;
 	setStatus('загрузка…');
+	// Новый файл — новая история: сервер при загрузке получает другой документ, и отменять в нём нечего.
+	setUndoState(null);
 	try {
 		const started = performance.now();
 		const source = uploadEl.files[0] ? uploadEl.files[0].name : (path || 'путь по умолчанию');
@@ -1464,6 +1524,8 @@ async function main() {
 	loadButton.addEventListener('click', () => loadModel(inputEl.value.trim()));
 	uploadEl.addEventListener('change', () => loadModel(inputEl.value.trim()));
 	saveButton.addEventListener('click', saveDesign);
+	undoButton.addEventListener('click', () => undoRedo('/api/undo', 'отменено'));
+	redoButton.addEventListener('click', () => undoRedo('/api/redo', 'вернуто'));
 	seeThroughEl.addEventListener('change', applySeeThrough);
 	applySeeThrough();
 

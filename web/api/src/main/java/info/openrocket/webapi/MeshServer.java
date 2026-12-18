@@ -64,6 +64,8 @@ public final class MeshServer {
 		http.createContext("/api/add", exchange -> server.handleAdd(exchange, defaultInput));
 		http.createContext("/api/remove", exchange -> server.handleRemove(exchange, defaultInput));
 		http.createContext("/api/motor", exchange -> server.handleMotor(exchange, defaultInput));
+		http.createContext("/api/undo", exchange -> server.handleUndoRedo(exchange, defaultInput, true));
+		http.createContext("/api/redo", exchange -> server.handleUndoRedo(exchange, defaultInput, false));
 		http.createContext("/api/param", exchange -> server.handleParam(exchange, defaultInput));
 		http.createContext("/api/simulate", exchange -> server.handleSimulate(exchange, defaultInput));
 		http.createContext("/api/simulations", exchange -> server.handleSimulations(exchange, defaultInput));
@@ -246,6 +248,32 @@ public final class MeshServer {
 	}
 
 	/**
+	 * Отменяет и возвращает одно изменение дизайна. Ответ — то же тело, что отдаёт `/api/component` после
+	 * правки (панель, детали, размеры, статика и состояние самих кнопок), потому что отмена меняет ровно
+	 * то же, что правка. Выбранный компонент в адресе необязателен: отмена может его стереть, и тогда
+	 * отчёт отдаётся о самой ракете.
+	 */
+	private void handleUndoRedo(HttpExchange exchange, Path defaultInput, boolean undo) throws IOException {
+		Map<String, String> query = parseQuery(queryParam(exchange));
+		String id = query.getOrDefault("component", "");
+		String what = undo ? "undo" : "redo";
+
+		try {
+			if (!session.isOpen()) {
+				session.open(defaultInput);
+			}
+			String body = undo ? session.undo(id) : session.redo(id);
+			if (body == null) {
+				sendText(exchange, 409, "nothing to " + what);
+				return;
+			}
+			sendJson(exchange, 200, body);
+		} catch (Exception e) {
+			sendText(exchange, 400, what + " failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+		}
+	}
+
+	/**
 	 * The motor block of a mount: what is in it and which motors of the thrust-curve database fit it.
 	 * A {@code GET} answers the block alone, so a search rewrites only the list; with {@code designation}
 	 * it is a request to <em>fit</em> that motor, and the answer is the whole body of the component —
@@ -387,7 +415,8 @@ public final class MeshServer {
 	}
 
 	private String report(ModelStats stats) {
-		return "{\"dimensions\":" + session.dimensionsJson() + ",\"stats\":" + stats.toJson() + "}";
+		return "{\"dimensions\":" + session.dimensionsJson() + ",\"stats\":" + stats.toJson()
+				+ ",\"undo\":" + session.undoJson() + "}";
 	}
 
 	/**

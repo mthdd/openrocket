@@ -87,6 +87,11 @@ const expression = `(() => {
 			}).join(' · ') + ' || ' + Array.from(document.querySelectorAll('#params button'))
 					.map((button) => button.textContent).join(','),
 			flight: document.getElementById('flight').textContent.replace(/\s+/g, ' ').trim().slice(0, 120),
+			// Кнопки отмены: состояние важнее надписи — «отменить» должно становиться активным только тогда,
+			// когда на сервере есть что отменять, иначе человек жмёт в пустоту.
+			undo: 'отменить=' + (document.getElementById('undo').disabled ? 'нет' : 'да')
+				+ '(' + (document.getElementById('undo').title || '—') + ') вернуть='
+				+ (document.getElementById('redo').disabled ? 'нет' : 'да'),
 			// Список симуляций читается как таблица: сколько строк, какая выбрана и какие числа в ней
 			// сидят — по ним видно, что выбор строки действительно меняет пролёт, а не подсветку.
 			sims: Array.from(document.querySelectorAll('#sims tbody tr')).map((row, index) =>
@@ -171,6 +176,25 @@ if (pick) {
 	await new Promise((done) => setTimeout(done, 9000));
 	const picked = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
 	console.log(`после: ${picked.sims} | ${picked.status}`);
+}
+
+// Девятый аргумент — кнопка в шапке (`undo`, `redo`): её состояние до и после изменения показывает, что
+// страница знает про историю, а не просто ждёт, пока её нажмут.
+const header = process.argv[9];
+if (header) {
+	const pressed = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+		const button = document.getElementById(${JSON.stringify(header)});
+		if (!button) {
+			return 'нет кнопки ' + ${JSON.stringify(header)};
+		}
+		const before = button.disabled;
+		button.click();
+		return 'нажал ' + ${JSON.stringify(header)} + ', до нажатия ' + (before ? 'неактивна' : 'активна');
+	})()` });
+	console.log(pressed.result.value);
+	await new Promise((done) => setTimeout(done, 9000));
+	const after = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
+	console.log(`после: ${after.undo} | ${after.params} | ${after.flight}`);
 }
 
 // A screenshot through the same emulation, because the numbers say nothing about what a person sees.
