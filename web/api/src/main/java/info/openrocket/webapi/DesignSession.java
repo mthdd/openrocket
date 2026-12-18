@@ -251,6 +251,52 @@ final class DesignSession {
 		return component != null && ComponentPanel.of(component).set(name, value);
 	}
 
+	/**
+	 * Everything the page needs after any change to one component: its panel, the parts it may carry,
+	 * the editable dimensions and the static numbers. Answered as one body so that adding a component
+	 * redraws the model, the panel and the numbers in a single round trip.
+	 *
+	 * @return {@code null} when the open design carries no component with that id
+	 */
+	synchronized String componentReportJson(String id) {
+		RocketComponent component = findComponent(id);
+		if (component == null) {
+			return null;
+		}
+		// The statics before the panel: the mass a panel line shows is the one the last mass
+		// calculation left on the component, and asking for the statics is what runs that calculation.
+		ModelStats stats = stats();
+		return "{\"component\":" + ComponentPanel.of(component).json()
+				+ ",\"addable\":" + ComponentPalette.optionsJson(component)
+				+ ",\"dimensions\":" + dimensionsJson()
+				+ ",\"stats\":" + stats.toJson() + "}";
+	}
+
+	/**
+	 * Adds a part of the palette under the component named by its tree id.
+	 *
+	 * @return the tree id of the new component, which is what the page then selects
+	 */
+	synchronized String addComponent(String parentId, String type) {
+		return MeshBuffers.treeId(ComponentPalette.create(type, requireComponent(parentId)));
+	}
+
+	/**
+	 * Removes one component with everything hanging under it, as the desktop's delete does.
+	 *
+	 * @return the tree id of its parent, which is where the page is left afterwards
+	 * @throws IllegalArgumentException when there is no such component, or it is the rocket itself
+	 */
+	synchronized String removeComponent(String id) {
+		RocketComponent component = requireComponent(id);
+		RocketComponent parent = component.getParent();
+		if (parent == null) {
+			throw new IllegalArgumentException("the rocket itself cannot be removed");
+		}
+		parent.removeChild(component);
+		return MeshBuffers.treeId(parent);
+	}
+
 	/** Finds a component by the identifier {@link #treeJson()} hands out; the rocket itself is {@code ""}. */
 	private RocketComponent findComponent(String id) {
 		for (RocketComponent component : requireRocket()) {
@@ -259,6 +305,15 @@ final class DesignSession {
 			}
 		}
 		return null;
+	}
+
+	/** @throws IllegalArgumentException when the open design carries no component with that id */
+	private RocketComponent requireComponent(String id) {
+		RocketComponent component = findComponent(id);
+		if (component == null) {
+			throw new IllegalArgumentException("no component with id: " + id);
+		}
+		return component;
 	}
 
 	/** The editable dimensions with their current values, as a JSON array. */

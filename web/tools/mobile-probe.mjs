@@ -84,7 +84,8 @@ const expression = `(() => {
 				const field = label.querySelector('input, select');
 				return label.querySelector('span').textContent + '='
 					+ (field ? field.value : label.querySelector('output').textContent);
-			}).join(' · ').slice(0, 260),
+			}).join(' · ') + ' || ' + Array.from(document.querySelectorAll('#params button'))
+					.map((button) => button.textContent).join(','),
 			flight: document.getElementById('flight').textContent.replace(/\s+/g, ' ').trim().slice(0, 120),
 			rows });
 	})()`;
@@ -121,6 +122,26 @@ if (edit) {
 	await new Promise((done) => setTimeout(done, 9000));
 	const after = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
 	console.log(`после: ${after.params} | ${after.status}`);
+}
+
+// Седьмой аргумент — надпись кнопки панели («Добавить», «Удалить»): кнопка ищется по тексту, как её
+// ищет палец, а не по идентификатору, и результат тоже читается на странице, а не в ответе сервера.
+const press = process.argv[7];
+if (press) {
+	const clicked = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+		const wanted = ${JSON.stringify(press)};
+		for (const button of document.querySelectorAll('#params button')) {
+			if (button.textContent === wanted) {
+				button.click();
+				return 'нажал ' + wanted;
+			}
+		}
+		return 'нет кнопки ' + wanted;
+	})()` });
+	console.log(clicked.result.value);
+	await new Promise((done) => setTimeout(done, 9000));
+	const pressed = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
+	console.log(`после: ${pressed.params} | ${pressed.status}`);
 }
 
 // A screenshot through the same emulation, because the numbers say nothing about what a person sees.

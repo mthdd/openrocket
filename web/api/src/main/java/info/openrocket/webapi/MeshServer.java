@@ -19,7 +19,8 @@ import java.util.concurrent.Executors;
  * Serves the triangle data of a design plus the debug page, on the JDK's built-in HTTP server:
  * {@code /} for the page, {@code /api/mesh} for the geometry, {@code /api/stats} for the static
  * numbers together with the dimensions that can be edited, {@code /api/param} to change one of them,
- * {@code /api/component} to read and change the parameters of one component of the tree, and
+ * {@code /api/component} to read and change the parameters of one component of the tree,
+ * {@code /api/add} and {@code /api/remove} to build the design up and take it apart again, and
  * {@code /api/health} for diagnostics. The design stays open in memory between requests, so a
  * dimension change does not reload the file.
  *
@@ -59,6 +60,8 @@ public final class MeshServer {
 		http.createContext("/api/stats", exchange -> server.handleStats(exchange, defaultInput));
 		http.createContext("/api/tree", exchange -> server.handleTree(exchange, defaultInput));
 	http.createContext("/api/component", exchange -> server.handleComponent(exchange, defaultInput));
+	http.createContext("/api/add", exchange -> server.handleAdd(exchange, defaultInput));
+	http.createContext("/api/remove", exchange -> server.handleRemove(exchange, defaultInput));
 		http.createContext("/api/param", exchange -> server.handleParam(exchange, defaultInput));
 		http.createContext("/api/simulate", exchange -> server.handleSimulate(exchange, defaultInput));
 		http.createContext("/api/save", exchange -> server.handleSave(exchange, defaultInput));
@@ -184,18 +187,58 @@ public final class MeshServer {
 				sendText(exchange, 404, "no component " + id + " with field " + name);
 				return;
 			}
-			// The statics before the panel: the mass a panel line shows is the one the last mass
-			// calculation left on the component, and asking for the statics is what runs that calculation.
-			ModelStats stats = session.stats();
-			String panel = session.componentJson(id);
-			if (panel == null) {
+			String body = session.componentReportJson(id);
+			if (body == null) {
 				sendText(exchange, 404, "no component with id: " + id);
 				return;
 			}
-			sendJson(exchange, 200, "{\"component\":" + panel + ",\"dimensions\":"
-					+ session.dimensionsJson() + ",\"stats\":" + stats.toJson() + "}");
+			sendJson(exchange, 200, body);
 		} catch (Exception e) {
 			sendText(exchange, 400, "component failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+		}
+	}
+
+	/**
+	 * Adds a part of the palette under {@code component} and answers with the body of the new
+	 * component, so the page moves its selection to the part it just made — which is what the desktop
+	 * does, and what a person on a phone needs: a new part starts with nothing in it, and the panel is
+	 * where those numbers get typed.
+	 */
+	private void handleAdd(HttpExchange exchange, Path defaultInput) throws IOException {
+		Map<String, String> query = parseQuery(queryParam(exchange));
+		String parent = query.get("component");
+		String type = query.get("type");
+		if (parent == null || type == null || type.isBlank()) {
+			sendText(exchange, 400, "component and type are required");
+			return;
+		}
+
+		try {
+			if (!session.isOpen()) {
+				session.open(defaultInput);
+			}
+			sendJson(exchange, 200, session.componentReportJson(session.addComponent(parent, type)));
+		} catch (Exception e) {
+			sendText(exchange, 400, "add failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+		}
+	}
+
+	/** Removes one component with everything under it, and answers about its parent. */
+	private void handleRemove(HttpExchange exchange, Path defaultInput) throws IOException {
+		Map<String, String> query = parseQuery(queryParam(exchange));
+		String id = query.get("component");
+		if (id == null) {
+			sendText(exchange, 400, "component is required");
+			return;
+		}
+
+		try {
+			if (!session.isOpen()) {
+				session.open(defaultInput);
+			}
+			sendJson(exchange, 200, session.componentReportJson(session.removeComponent(id)));
+		} catch (Exception e) {
+			sendText(exchange, 400, "remove failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
 		}
 	}
 

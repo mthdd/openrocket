@@ -352,4 +352,54 @@ class DesignSessionTest {
 				&& conePanel.contains("\"options\":["),
 				"a nose cone must offer the shapes the core knows, with the core's own names: " + conePanel);
 	}
+
+	/**
+	 * Building a design up is what the palette is for, and the rule of which part goes where is not
+	 * this harness's: {@code isCompatible} of the core decides which buttons the desktop lights, so it
+	 * decides which options the page lists, and {@code addChild} refuses what is left over.
+	 */
+	@Test
+	void paletteAddsAndRemovesOnePart() throws Exception {
+		String path = System.getProperty("openrocket.twoStageFile");
+		Path twoStage = path == null ? null : Path.of(path);
+		Assumptions.assumeTrue(twoStage != null && Files.isReadable(twoStage), "two-stage design not present: " + path);
+
+		DesignSession session = new DesignSession();
+		session.open(twoStage);
+
+		String stageId = idOf(session.treeJson(), "AxialStage");
+		String chuteId = idOf(session.treeJson(), "Parachute");
+		int before = rows(session.treeJson());
+
+		assertTrue(session.componentReportJson(stageId).contains("[[\""),
+				"a stage must offer the parts the core lets it carry");
+		assertTrue(session.componentReportJson(chuteId).contains("\"addable\":[]"),
+				"a parachute carries nothing, and that is the core's rule, not a choice of this harness");
+
+		String tubeId = session.addComponent(stageId, "BodyTube");
+		assertEquals(before + 1, rows(session.treeJson()), "exactly one component must appear");
+		assertTrue(session.componentJson(tubeId).contains("\"name\":\"length\""),
+				"and its panel must be ready for the numbers a new part does not have yet");
+
+		assertThrows(IllegalStateException.class, () -> session.addComponent(chuteId, "BodyTube"),
+				"the core refuses a tube inside a parachute");
+		assertThrows(IllegalArgumentException.class, () -> session.addComponent(stageId, "NoSuchPart"),
+				"and an invented palette key");
+
+		assertEquals(stageId, session.removeComponent(tubeId), "removing leaves the page on the parent");
+		assertEquals(before, rows(session.treeJson()), "and the design is what it was");
+	}
+
+	/** The tree id of the first row of a given type, as the page would have found it. */
+	private static String idOf(String tree, String type) {
+		java.util.regex.Matcher matcher = java.util.regex.Pattern
+				.compile("\\{\"id\":\"([^\"]*)\",\"name\":\"[^\"]*\",\"type\":\"" + type + "\"").matcher(tree);
+		assertTrue(matcher.find(), "the design must have a " + type);
+		return matcher.group(1);
+	}
+
+	/** How many components the tree holds, which is what adding or removing one of them changes. */
+	private static int rows(String tree) {
+		return tree.split("\\{\"id\":").length - 1;
+	}
 }

@@ -58,6 +58,8 @@ scene.add(keyLight);
 
 let model = null;
 let selectedId = null;
+/** What the last answer said the selected component may carry, straight from the core's isCompatible. */
+let addableTypes = [];
 let distance = 80;
 const rotation = { x: -0.2, y: 0.5 };
 
@@ -278,6 +280,7 @@ function applySelection() {
 async function renderComponentPanel(id) {
 	paramsEl.dataset.selected = id;
 	if (id.endsWith('/motor')) {
+		addableTypes = [];
 		drawParams({ id, name: 'двигатель', fields: [] },
 			'мотор выбирается из базы тяговых кривых — его параметры добавим отдельно');
 		return;
@@ -292,9 +295,56 @@ async function renderComponentPanel(id) {
 		if (paramsEl.dataset.selected !== id) {
 			return;
 		}
+		addableTypes = answer.addable ?? [];
 		drawParams(answer.component);
 	} catch (error) {
+		addableTypes = [];
 		drawParams({ id, name: 'параметры', fields: [] }, error.message);
+	}
+}
+
+/**
+ * Adds a part of the palette under the selected component and moves the selection to it: a new part
+ * starts empty, so the person who asked for it is the one who should be looking at its fields.
+ */
+async function addComponent(type) {
+	const started = performance.now();
+	try {
+		const response = await fetch(`/api/add?component=${encodeURIComponent(selectedId)}`
+			+ `&type=${encodeURIComponent(type)}`, { method: 'POST' });
+		if (!response.ok) {
+			setStatus(await response.text(), true);
+			return;
+		}
+		const answer = await response.json();
+		selectedId = answer.component.id;
+		setUrlParam('sel', selectedId);
+		await redrawAfterChange(answer, started);
+	} catch (error) {
+		setStatus(`ошибка: ${error.message}`, true);
+	}
+}
+
+/** Removes the selected component with everything hanging under it, and lands on its parent. */
+async function removeSelected() {
+	if (!selectedId) {
+		setStatus('саму ракета не удаляют', true);
+		return;
+	}
+	const started = performance.now();
+	try {
+		const response = await fetch(`/api/remove?component=${encodeURIComponent(selectedId)}`,
+			{ method: 'POST' });
+		if (!response.ok) {
+			setStatus(await response.text(), true);
+			return;
+		}
+		const answer = await response.json();
+		selectedId = answer.component.id;
+		setUrlParam('sel', selectedId);
+		await redrawAfterChange(answer, started);
+	} catch (error) {
+		setStatus(`ошибка: ${error.message}`, true);
 	}
 }
 
@@ -311,7 +361,6 @@ function drawParams(component, note) {
 		hint.className = 'dim';
 		hint.textContent = note || 'нет полей, которые эта сборка умеет править';
 		paramsEl.append(hint);
-		return;
 	}
 
 	for (const field of component.fields) {
@@ -365,6 +414,43 @@ function drawParams(component, note) {
 		label.append(caption, input);
 		paramsEl.append(label);
 	}
+
+	// Палитра и удаление — те же возможности, что ряд кнопок настолки, только списком: на телефоне
+	// два десятка кнопок разбросало бы по трём экранам, а список умещается в одну строку.
+	const tools = document.createElement('span');
+	tools.className = 'tools';
+	if (component.id) {
+		const remove = document.createElement('button');
+		remove.type = 'button';
+		remove.textContent = 'Удалить';
+		remove.title = 'убрать компонент и всё, что внутри него';
+		remove.addEventListener('click', () => removeSelected());
+		tools.append(remove);
+	}
+	if (addableTypes.length) {
+		const select = document.createElement('select');
+		for (const [group, options] of addableTypes) {
+			const groupNode = document.createElement('optgroup');
+			groupNode.label = group;
+			for (const [value, text] of options) {
+				const option = document.createElement('option');
+				option.value = value;
+				option.textContent = text;
+				groupNode.append(option);
+			}
+			select.append(groupNode);
+		}
+		const addButton = document.createElement('button');
+		addButton.type = 'button';
+		addButton.textContent = 'Добавить';
+		addButton.addEventListener('click', () => addComponent(select.value));
+		const addCaption = document.createElement('span');
+		addCaption.textContent = 'Добавить';
+		const addLabel = document.createElement('label');
+		addLabel.append(addCaption, select, addButton);
+		tools.append(addLabel);
+	}
+	paramsEl.append(tools);
 }
 
 /**
@@ -937,6 +1023,7 @@ async function redrawAfterChange(answer, started) {
 	renderTree(parts);
 	// У panel уже готовые значения в том же ответе; после ползунка их там нет, и панель перечитывается.
 	if (answer.component) {
+		addableTypes = answer.addable ?? [];
 		drawParams(answer.component);
 	} else {
 		await renderComponentPanel(selectedId);
