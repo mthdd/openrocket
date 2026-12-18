@@ -18,7 +18,9 @@ function setStatus(text, isError = false) {
 }
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(window.devicePixelRatio);
+// On a 4K panel devicePixelRatio reaches 2 and more; beyond that the extra samples buy nothing
+// here and cost fill rate on every frame.
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 sceneEl.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
@@ -46,9 +48,15 @@ function applyTransform() {
 function resize() {
 	const width = sceneEl.clientWidth || 1;
 	const height = sceneEl.clientHeight || 1;
-	renderer.setSize(width, height, false);
+	// updateStyle must stay on: without it the canvas keeps its buffer size as its layout size,
+	// so on a scaled display it overflows the page and the window grows a scroll bar.
+	renderer.setSize(width, height);
 	camera.aspect = width / height;
 	camera.updateProjectionMatrix();
+	// Written on the document so a headless run can see the layout without evaluating script.
+	document.documentElement.dataset.layout =
+		`${width}x${height}@${renderer.getPixelRatio().toFixed(2)}`
+		+ ` page ${document.documentElement.scrollHeight}/${document.documentElement.clientHeight}`;
 }
 
 /** Mesh bodies are big-endian; see MeshServer's class documentation for the layout. */
@@ -300,7 +308,9 @@ async function saveDesign() {
 
 async function main() {
 	resize();
-	window.addEventListener('resize', resize);
+	// The controls and the statistics row appear after the first load and take vertical space, so the
+	// scene box changes size without the window doing anything.
+	new ResizeObserver(resize).observe(sceneEl);
 
 	const canvas = renderer.domElement;
 	let dragging = false;
