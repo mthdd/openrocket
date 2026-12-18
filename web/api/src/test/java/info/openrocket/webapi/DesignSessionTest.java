@@ -546,6 +546,41 @@ class DesignSessionTest {
 		assertNotSame(first, windows.get("A"), "the window that stayed quiet longest is the one given up");
 	}
 
+	@Test
+	void assignedMotorIsStillThereWhenReadAgain() throws Exception {
+		DesignSession session = new DesignSession();
+		session.open(sample);
+		String mount = motorMountId(session.treeJson());
+
+		String digest = firstDigest(session.motorJson(mount + "/motor", "E12"));
+		session.setMotor(mount + "/motor", digest, null, null, -1);
+		assertTrue(session.motorJson(mount + "/motor", null).contains("\"digest\":\"" + digest + '"'),
+				"the mount must still hold the motor that was just assigned");
+
+		// The desktop's panel fires MOTOR_CHANGE after writing, and the core defers rocket events; the
+		// second read is the one a browser makes, and it must not fall back to the motor in the file.
+		assertTrue(session.motorJson(mount + "/motor", null).contains("\"digest\":\"" + digest + '"'),
+				"the change must survive the events it fired");
+	}
+
+	@Test
+	void assignedMotorIsStillThereWhenReadAgainOnTheTwoStageDesign() throws Exception {
+		String path = System.getProperty("openrocket.twoStageFile");
+		Path twoStage = path == null ? null : Path.of(path);
+		Assumptions.assumeTrue(twoStage != null && Files.isReadable(twoStage), "two-stage design not present: " + path);
+
+		DesignSession session = new DesignSession();
+		session.open(twoStage);
+		String mount = motorMountId(session.treeJson());
+
+		String digest = firstDigest(session.motorJson(mount + "/motor", "E12"));
+		session.setMotor(mount + "/motor", digest, null, null, -1);
+		String block = session.motorJson(mount + "/motor", null);
+		assertTrue(block.contains("\"digest\":\"" + digest + '"'),
+				"a design with two flight configurations must keep the motor it was given: "
+						+ block.substring(0, Math.min(200, block.length())));
+	}
+
 	/** The mount of the first motor part in the tree, which is the row the page would have opened. */
 	private static String motorMountId(String tree) {
 		java.util.regex.Matcher matcher = java.util.regex.Pattern
