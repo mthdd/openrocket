@@ -1,0 +1,16 @@
+// Одноразовый замер для раздела про TeaVM: сколько jar-файлов и байтов пришлось бы переносить
+// в браузер, если гонять расчёт ядра прямо на JS. Запускается так:
+//   gradlew -I web\tools\cp-init.gradle :core:printRuntimeJars -q
+gradle.projectsEvaluated {
+	def core = gradle.rootProject.project(':core')
+	core.tasks.register('printRuntimeJars') {
+		doLast {
+			def files = core.configurations.runtimeClasspath.files
+			def bytes = files.sum { it.length() }
+			def reflective = files.findAll { it.name =~ /guice|classgraph|asm|icu4j|sqlite|graal|truffle/ }
+			println "JARS ${files.size()} · MB ${String.format('%.1f', bytes / 1048576.0d)}"
+			println "из них подозрительных для переноса: ${reflective.size()} · " +
+					reflective.collect { it.name }.join(', ')
+		}
+	}
+}
