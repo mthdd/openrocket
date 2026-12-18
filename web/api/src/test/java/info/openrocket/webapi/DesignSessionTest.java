@@ -12,6 +12,7 @@ import java.util.Arrays;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -524,6 +525,25 @@ class DesignSessionTest {
 		assertEquals(massChanged, session.stats().massKg(), 1e-9,
 				"a field typed in the panel is undone as exactly as a slider");
 		assertNotEquals(lengthAfter, session.stats().massKg(), "and the change was there to be undone");
+	}
+
+	@Test
+	void everyWindowGetsItsOwnDesignAndTheQuietestIsDropped() throws Exception {
+		MeshServer.Sessions windows = new MeshServer.Sessions();
+		DesignSession first = windows.get("A");
+		DesignSession second = windows.get("B");
+		assertNotSame(first, second, "each window opens its own document of the core");
+
+		first.open(sample);
+		second.open(sample);
+		assertEquals(1, windows.otherViewers(sample, first), "saving is done over another window's eyes");
+		assertEquals(0, windows.otherViewers(null, first), "a design with no file has nobody to warn");
+
+		for (int index = 0; index < MeshServer.Sessions.MAX_SESSIONS; index++) {
+			windows.get("window-" + index);
+		}
+		assertEquals(MeshServer.Sessions.MAX_SESSIONS, windows.size(), "the registry does not grow past its bound");
+		assertNotSame(first, windows.get("A"), "the window that stayed quiet longest is the one given up");
 	}
 
 	/** The mount of the first motor part in the tree, which is the row the page would have opened. */

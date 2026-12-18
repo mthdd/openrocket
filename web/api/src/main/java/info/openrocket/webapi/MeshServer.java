@@ -37,7 +37,7 @@ public final class MeshServer {
 	private static final int DEFAULT_PORT = 8081;
 
 	private final Path webRoot;
-	private final DesignSession session = new DesignSession();
+	private final Sessions sessions = new Sessions();
 
 	private MeshServer(Path webRoot) {
 		this.webRoot = webRoot.toAbsolutePath();
@@ -83,7 +83,80 @@ public final class MeshServer {
 		return "java=" + System.getProperty("java.version")
 				+ "\ndefaultInput=" + defaultInput
 				+ "\ndefaultInputReadable=" + Files.isReadable(defaultInput)
+				+ "\nsessions=" + sessions.size() + " " + sessions
 				+ "\nwebRoot=" + webRoot;
+	}
+
+	/**
+	 * Открытые дизайны — по одному на окно браузера. Ядро не разбирается в параллельных правках:
+	 * компоненты не потокобезопасны, и два клиента, мирящиеся с одним документом, сбивают числа друг
+	 * друга. Держим не больше восьми: сессия — это дерево с сеткой и симуляциями, и окна, о которых
+	 * браузер забыл, не должны копить их до перезапуска сервера. Вытеснение тихое: следующий запрос
+	 * такого окна откроет файл заново, как если бы человек открыл его второй раз.
+	 */
+	static final class Sessions {
+
+		static final int MAX_SESSIONS = 8;
+
+		/** Порядок доступа, чтобы вытеснять ту, что молчала дольше всех, а не ту, что старше. */
+		private final Map<String, DesignSession> opened = new LinkedHashMap<>(4, 0.75f, true);
+
+		DesignSession get(String key) {
+			synchronized (opened) {
+				DesignSession session = opened.get(key);
+				if (session != null) {
+					return session;
+				}
+				session = new DesignSession();
+				opened.put(key, session);
+				while (opened.size() > MAX_SESSIONS) {
+					opened.remove(opened.keySet().iterator().next());
+				}
+				return session;
+			}
+		}
+
+		/**
+		 * Сколько чужих окон держат тот же файл. Запись не блокируется — побеждает последняя, — но
+		 * человек должен видеть, что сохраняет поверх кого-то.
+		 */
+		int otherViewers(Path file, DesignSession mine) {
+			if (file == null) {
+				return 0;
+			}
+			synchronized (opened) {
+				int count = 0;
+				for (DesignSession other : opened.values()) {
+					if (other != mine && file.equals(other.source())) {
+						count++;
+					}
+				}
+				return count;
+			}
+		}
+
+		int size() {
+			synchronized (opened) {
+				return opened.size();
+			}
+		}
+
+		/** Для диагностики: какие окна сейчас держат дизайны (пустой ключ — окно без id). */
+		@Override
+		public String toString() {
+			synchronized (opened) {
+				return opened.keySet().toString();
+			}
+		}
+	}
+
+	/** Сессия окна по id из запроса. Пустой id — окно без id: под ним ходят щупы и тесты. */
+	private DesignSession sessionFor(Map<String, String> query) {
+		return sessions.get(query.getOrDefault("session", ""));
+	}
+
+	private DesignSession sessionFor(HttpExchange exchange) {
+		return sessionFor(parseQuery(queryParam(exchange)));
 	}
 
 	private void handleMesh(HttpExchange exchange, Path defaultInput) throws IOException {
@@ -97,6 +170,7 @@ public final class MeshServer {
 		}
 
 		Map<String, String> query = parseQuery(queryParam(exchange));
+		DesignSession session = sessionFor(query);
 		String fileParam = query.get("file");
 		boolean namesFile = fileParam != null && !fileParam.isBlank();
 		Path requested = namesFile ? Path.of(fileParam).toAbsolutePath() : defaultInput;
@@ -142,11 +216,12 @@ public final class MeshServer {
 	 * page needs in order to redraw both the table and the sliders.
 	 */
 	private void handleStats(HttpExchange exchange, Path defaultInput) throws IOException {
+		DesignSession session = sessionFor(exchange);
 		try {
 			if (!session.isOpen()) {
 				session.open(defaultInput);
 			}
-			sendJson(exchange, 200, report(session.stats()));
+			sendJson(exchange, 200, report(session, session.stats()));
 		} catch (Exception e) {
 			sendText(exchange, 400, "stats failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
 		}
@@ -158,6 +233,7 @@ public final class MeshServer {
 	 * next to the buffers the client already downloaded.
 	 */
 	private void handleTree(HttpExchange exchange, Path defaultInput) throws IOException {
+		DesignSession session = sessionFor(exchange);
 		try {
 			if (!session.isOpen()) {
 				session.open(defaultInput);
@@ -175,6 +251,7 @@ public final class MeshServer {
 	 */
 	private void handleComponent(HttpExchange exchange, Path defaultInput) throws IOException {
 		Map<String, String> query = parseQuery(queryParam(exchange));
+		DesignSession session = sessionFor(query);
 		String id = query.get("component");
 		if (id == null) {
 			sendText(exchange, 400, "component is required");
@@ -211,6 +288,7 @@ public final class MeshServer {
 	 */
 	private void handleAdd(HttpExchange exchange, Path defaultInput) throws IOException {
 		Map<String, String> query = parseQuery(queryParam(exchange));
+		DesignSession session = sessionFor(query);
 		String parent = query.get("component");
 		String type = query.get("type");
 		if (parent == null || type == null || type.isBlank()) {
@@ -231,6 +309,7 @@ public final class MeshServer {
 	/** Removes one component with everything under it, and answers about its parent. */
 	private void handleRemove(HttpExchange exchange, Path defaultInput) throws IOException {
 		Map<String, String> query = parseQuery(queryParam(exchange));
+		DesignSession session = sessionFor(query);
 		String id = query.get("component");
 		if (id == null) {
 			sendText(exchange, 400, "component is required");
@@ -255,6 +334,7 @@ public final class MeshServer {
 	 */
 	private void handleUndoRedo(HttpExchange exchange, Path defaultInput, boolean undo) throws IOException {
 		Map<String, String> query = parseQuery(queryParam(exchange));
+		DesignSession session = sessionFor(query);
 		String id = query.getOrDefault("component", "");
 		String what = undo ? "undo" : "redo";
 
@@ -282,6 +362,7 @@ public final class MeshServer {
 	 */
 	private void handleMotor(HttpExchange exchange, Path defaultInput) throws IOException {
 		Map<String, String> query = parseQuery(queryParam(exchange));
+		DesignSession session = sessionFor(query);
 		String id = query.get("component");
 		if (id == null) {
 			sendText(exchange, 400, "component is required");
@@ -326,17 +407,23 @@ public final class MeshServer {
 	 * conditions stand, which is why the answer carries them.</p>
 	 */
 	private void handleSimulate(HttpExchange exchange, Path defaultInput) throws IOException {
+		DesignSession session = sessionFor(exchange);
 		try {
 			if (!session.isOpen()) {
 				session.open(defaultInput);
 			}
 			for (Map.Entry<String, String> parameter : parseQuery(queryParam(exchange)).entrySet()) {
+				// Идентификатор окна приписывается к каждому запросу, а здесь каждый параметр — условие
+				// пролёта, так что его надо пропустить: пролёт «session» ядро не знает.
+				if ("session".equals(parameter.getKey())) {
+					continue;
+				}
 				if (!session.setCondition(parameter.getKey(), parameter.getValue())) {
 					sendText(exchange, 400, "no condition named: " + parameter.getKey());
 					return;
 				}
 			}
-			sendJson(exchange, 200, simulateBody());
+			sendJson(exchange, 200, simulateBody(session));
 		} catch (Exception e) {
 			sendText(exchange, 400, "simulate failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
 		}
@@ -350,6 +437,7 @@ public final class MeshServer {
 	 * {@code /api/simulate}, so the new row arrives with its own numbers under it rather than empty.
 	 */
 	private void handleSimulations(HttpExchange exchange, Path defaultInput) throws IOException {
+		DesignSession session = sessionFor(exchange);
 		try {
 			if (!session.isOpen()) {
 				session.open(defaultInput);
@@ -364,14 +452,15 @@ public final class MeshServer {
 				return;
 			}
 			session.duplicateSimulation();
-			sendJson(exchange, 200, simulateBody());
+			sendJson(exchange, 200, simulateBody(session));
 		} catch (Exception e) {
 			sendText(exchange, 400, "simulations failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
 		}
 	}
 
 	/** The flight just flown, together with the list of simulations it belongs to. */
-	private String simulateBody() throws info.openrocket.core.simulation.exception.SimulationException {
+	private String simulateBody(DesignSession session)
+			throws info.openrocket.core.simulation.exception.SimulationException {
 		long started = System.nanoTime();
 		SimulationReport flight = session.simulate();
 		long millis = (System.nanoTime() - started) / 1_000_000;
@@ -385,6 +474,7 @@ public final class MeshServer {
 	 */
 	private void handleParam(HttpExchange exchange, Path defaultInput) throws IOException {
 		Map<String, String> query = parseQuery(queryParam(exchange));
+		DesignSession session = sessionFor(query);
 		String name = query.get("name");
 		String text = query.get("value");
 		if (name == null || name.isBlank() || text == null || text.isBlank()) {
@@ -408,13 +498,13 @@ public final class MeshServer {
 				sendText(exchange, 404, "no dimension named: " + name);
 				return;
 			}
-			sendJson(exchange, 200, report(session.stats()));
+			sendJson(exchange, 200, report(session, session.stats()));
 		} catch (Exception e) {
 			sendText(exchange, 400, "param failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
 		}
 	}
 
-	private String report(ModelStats stats) {
+	private String report(DesignSession session, ModelStats stats) {
 		return "{\"dimensions\":" + session.dimensionsJson() + ",\"stats\":" + stats.toJson()
 				+ ",\"undo\":" + session.undoJson() + "}";
 	}
@@ -425,14 +515,19 @@ public final class MeshServer {
 	 * in with the same numbers.
 	 */
 	private void handleSave(HttpExchange exchange, Path defaultInput) throws IOException {
+		DesignSession session = sessionFor(exchange);
 		try {
 			if (!session.isOpen()) {
 				session.open(defaultInput);
 			}
 			DesignSession.Saved saved = session.save();
 			exchange.getResponseHeaders().set("Content-Type", "application/zip");
-			exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + saveName() + '"');
+			exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + saveName(session) + '"');
 			exchange.getResponseHeaders().set("X-Ork-Warnings", String.valueOf(saved.warnings()));
+			// Запись не блокируется: если файл держит ещё одно окно, победит последняя сохранение, и
+			// человек должен увидеть это в статусе, а не узнать по числа, которые пропали.
+			exchange.getResponseHeaders().set("X-Ork-Viewers",
+					String.valueOf(sessions.otherViewers(session.source(), session)));
 			exchange.sendResponseHeaders(200, saved.content().length);
 			try (OutputStream out = exchange.getResponseBody()) {
 				out.write(saved.content());
@@ -443,7 +538,7 @@ public final class MeshServer {
 	}
 
 	/** Download name: the open file with a {@code -web} suffix, so a saved design is recognisable. */
-	private String saveName() {
+	private String saveName(DesignSession session) {
 		Path source = session.source();
 		String name = source == null ? "design" : source.getFileName().toString();
 		int dot = name.lastIndexOf('.');

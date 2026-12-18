@@ -19,6 +19,24 @@ const conditionsEl = document.getElementById('conditions');
 const seeThroughEl = document.getElementById('seeThrough');
 const sceneEl = document.getElementById('scene');
 
+/**
+ * Идентификатор окна. Сервер держит открытый дизайн отдельно для каждого окна, и это переживает
+ * перезагрузку страницы, потому что id лежит в `sessionStorage`: она даёт его только этой вкладке, а
+ * вторая вкладка получает другой. Второй документ ядра дешевле, чем общий: компоненты ядра не
+ * потокобезопасны, и два окна за одним документом сбивают числа друг друга.
+ */
+const sessionId = sessionStorage.getItem('openrocket-session') ?? crypto.randomUUID();
+sessionStorage.setItem('openrocket-session', sessionId);
+
+function apiUrl(path) {
+	return `${path}${path.includes('?') ? '&' : '?'}session=${sessionId}`;
+}
+
+// Id приписывается к каждому запросу здесь, а не в семнадцати местах вызова: запросов столько, и
+// следующий не должен оказаться тем, который про сессию забыли.
+const fetchWithoutSession = window.fetch.bind(window);
+window.fetch = (path, init) => fetchWithoutSession(apiUrl(String(path)), init);
+
 /** Last answer from /api/stats or /api/param: dimensions the server allows to edit, plus the numbers. */
 let report = null;
 /** Last component tree, kept so that a selection can name the component it fell on. */
@@ -1463,7 +1481,11 @@ async function saveDesign() {
 		link.click();
 		// Revoking the object URL immediately cancels the download in some browsers.
 		setTimeout(() => URL.revokeObjectURL(link.href), 5000);
-		setStatus(`сохранено ${name} · ${(blob.size / 1024).toFixed(0)} КБ`);
+		// Запись в файл не блокируется: если то же окно держит кто-то ещё, побеждает последнее
+		// сохранение, и об этом человек должен узнать сразу, а не по пропавшим числам.
+		const viewers = Number(response.headers.get('X-Ork-Viewers') || 0);
+		setStatus(`сохранено ${name} · ${(blob.size / 1024).toFixed(0)} КБ`
+			+ (viewers > 0 ? ` · файл открыт ещё в ${viewers} ${viewers === 1 ? 'окне' : 'окнах'}` : ''));
 	} catch (error) {
 		setStatus(`ошибка: ${error.message}`, true);
 	} finally {
