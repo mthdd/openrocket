@@ -342,8 +342,54 @@ final class DesignSession {
 		ModelStats stats = stats();
 		return "{\"component\":" + ComponentPanel.of(component).json()
 				+ ",\"addable\":" + ComponentPalette.optionsJson(component)
+				+ ",\"motor\":" + MotorPanel.json(component, flightConfigurationId(), null)
 				+ ",\"dimensions\":" + dimensionsJson()
 				+ ",\"stats\":" + stats.toJson() + "}";
+	}
+
+	/**
+	 * The motor block of one component on its own, for a search that must not redraw the rest of the page.
+	 *
+	 * @return {@code null} when the open design carries no component with that id
+	 */
+	synchronized String motorJson(String id, String search) {
+		RocketComponent component = findComponent(mountId(id));
+		return component == null ? null : MotorPanel.json(component, flightConfigurationId(), search == null ? "" : search);
+	}
+
+	/**
+	 * Puts a motor of the thrust-curve database into the mount named by its tree id.
+	 *
+	 * @param delay ejection delay in seconds, or a negative value to leave it as it stands
+	 * @return the report of {@link #componentReportJson(String)}, which now carries the new motor and the
+	 *         mass and CG it moved
+	 * @throws IllegalArgumentException when there is no such component or mount, or the core refused the
+	 *                                  motor (a motor wider than the mount is reported here, not stored)
+	 */
+	synchronized String setMotor(String id, String digest, String manufacturer, String designation, double delay) {
+		String mount = mountId(id);
+		requireComponent(mount);
+		String refusal = MotorPanel.assign(findComponent(mount), flightConfigurationId(), digest, manufacturer,
+				designation, delay);
+		if (refusal != null) {
+			throw new IllegalArgumentException(refusal);
+		}
+		return componentReportJson(mount);
+	}
+
+	/**
+	 * Лётная конфигурация, под которой летит выбранная симуляция. Мотор читается и пишется именно для неё:
+	 * у дизайна с двумя конфигурациями у одного монтa две разные записи, и панель, показавшая одну, а
+	 * изменившая другую, показала бы полёт, которого человек не делал.
+	 */
+	private FlightConfigurationId flightConfigurationId() {
+		FlightConfiguration configuration = selectedSimulation().getActiveConfiguration();
+		return configuration == null ? null : configuration.getId();
+	}
+
+	/** The tree id of a mount, given either it or the id of the motor node hanging under it. */
+	private static String mountId(String id) {
+		return id.endsWith(MOTOR_SUFFIX) ? id.substring(0, id.length() - MOTOR_SUFFIX.length()) : id;
 	}
 
 	/**

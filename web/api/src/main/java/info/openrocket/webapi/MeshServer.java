@@ -60,9 +60,10 @@ public final class MeshServer {
 		http.createContext("/api/mesh", exchange -> server.handleMesh(exchange, defaultInput));
 		http.createContext("/api/stats", exchange -> server.handleStats(exchange, defaultInput));
 		http.createContext("/api/tree", exchange -> server.handleTree(exchange, defaultInput));
-	http.createContext("/api/component", exchange -> server.handleComponent(exchange, defaultInput));
-	http.createContext("/api/add", exchange -> server.handleAdd(exchange, defaultInput));
-	http.createContext("/api/remove", exchange -> server.handleRemove(exchange, defaultInput));
+		http.createContext("/api/component", exchange -> server.handleComponent(exchange, defaultInput));
+		http.createContext("/api/add", exchange -> server.handleAdd(exchange, defaultInput));
+		http.createContext("/api/remove", exchange -> server.handleRemove(exchange, defaultInput));
+		http.createContext("/api/motor", exchange -> server.handleMotor(exchange, defaultInput));
 		http.createContext("/api/param", exchange -> server.handleParam(exchange, defaultInput));
 		http.createContext("/api/simulate", exchange -> server.handleSimulate(exchange, defaultInput));
 		http.createContext("/api/simulations", exchange -> server.handleSimulations(exchange, defaultInput));
@@ -241,6 +242,49 @@ public final class MeshServer {
 			sendJson(exchange, 200, session.componentReportJson(session.removeComponent(id)));
 		} catch (Exception e) {
 			sendText(exchange, 400, "remove failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+		}
+	}
+
+	/**
+	 * The motor block of a mount: what is in it and which motors of the thrust-curve database fit it.
+	 * A {@code GET} answers the block alone, so a search rewrites only the list; with {@code designation}
+	 * it is a request to <em>fit</em> that motor, and the answer is the whole body of the component —
+	 * panel, statics and the new motor list — because a motor is the one part that moves the mass, the CG
+	 * and the flight of the whole design, not just the component holding it.
+	 */
+	private void handleMotor(HttpExchange exchange, Path defaultInput) throws IOException {
+		Map<String, String> query = parseQuery(queryParam(exchange));
+		String id = query.get("component");
+		if (id == null) {
+			sendText(exchange, 400, "component is required");
+			return;
+		}
+		boolean fit = "POST".equals(exchange.getRequestMethod());
+
+		try {
+			if (!session.isOpen()) {
+				session.open(defaultInput);
+			}
+			if (!fit) {
+				String body = session.motorJson(id, query.get("search"));
+				if (body == null) {
+					sendText(exchange, 404, "no component with id: " + id);
+					return;
+				}
+				sendJson(exchange, 200, body);
+				return;
+			}
+			String digest = query.get("digest");
+			String designation = query.get("designation");
+			if ((designation == null || designation.isBlank()) && (digest == null || digest.isBlank())) {
+				sendText(exchange, 400, "digest or designation is required");
+				return;
+			}
+			String delay = query.get("delay");
+			double seconds = delay == null || delay.isBlank() ? -1 : Double.parseDouble(delay);
+			sendJson(exchange, 200, session.setMotor(id, digest, query.get("manufacturer"), designation, seconds));
+		} catch (Exception e) {
+			sendText(exchange, 400, "motor failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
 		}
 	}
 

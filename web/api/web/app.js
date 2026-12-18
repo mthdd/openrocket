@@ -282,11 +282,14 @@ function applySelection() {
  * оно способно сказать, что осталось после правки — значение вне диапазона ядро вправе не принять.
  */
 async function renderComponentPanel(id) {
+	const previous = paramsEl.dataset.selected;
 	paramsEl.dataset.selected = id;
 	if (id.endsWith('/motor')) {
 		addableTypes = [];
-		drawParams({ id, name: 'двигатель', fields: [] },
-			'мотор выбирается из базы тяговых кривых — его параметры добавим отдельно');
+		if (previous !== id) {
+			motorSearch = '';
+		}
+		await renderMotorPanel(id);
 		return;
 	}
 	try {
@@ -304,6 +307,148 @@ async function renderComponentPanel(id) {
 	} catch (error) {
 		addableTypes = [];
 		drawParams({ id, name: 'параметры', fields: [] }, error.message);
+	}
+}
+
+/** Что набрано в поиске моторов; переживает перечитывание панели, чтобы не стираться при назначении. */
+let motorSearch = '';
+/** Варианты, показанные в последнем ряду мотора, — выбор отдаёт только их номер. */
+let motorChoices = [];
+
+/**
+ * Ряд мотора для узла «двигатель» в дереве: что стоит в монтe сейчас, что в него влезает и поиск по
+ * базе тяговых кривых. Список читается с сервера при каждом показе, а не держится на странице: база у
+ * ядра своя, и страница, запомнившая её копию, показала бы моторы, которых в этом файле уже нет.
+ */
+async function renderMotorPanel(id) {
+	try {
+		const response = await fetch(`/api/motor?component=${encodeURIComponent(id)}`
+			+ `&search=${encodeURIComponent(motorSearch)}`);
+		if (!response.ok) {
+			throw new Error(await response.text());
+		}
+		const motor = await response.json();
+		// За время запроса человек успел кликнуть другую деталь: поздний ответ не должен перезатереть панель.
+		if (paramsEl.dataset.selected !== id) {
+			return;
+		}
+		drawMotorPanel(id, motor);
+	} catch (error) {
+		drawParams({ id, name: 'двигатель', fields: [] }, error.message);
+	}
+}
+
+/** Рисует ряд мотора. Подписи и порядок полей те же, что у остальных рядов панели. */
+function drawMotorPanel(id, motor) {
+	paramsEl.textContent = '';
+	const head = document.createElement('span');
+	head.className = 'head';
+	head.textContent = motor.name;
+	paramsEl.append(head);
+
+	const current = document.createElement('output');
+	current.textContent = motor.current ? motorLabel(motor.current) : 'монт пуст';
+	paramsEl.append(motorField('Сейчас', current));
+
+	const search = document.createElement('input');
+	search.type = 'text';
+	search.value = motor.search;
+	search.placeholder = 'C6, L400, AeroTech';
+	const submitSearch = () => {
+		motorSearch = search.value.trim();
+		renderMotorPanel(id);
+	};
+	search.addEventListener('change', submitSearch);
+	search.addEventListener('keydown', (event) => {
+		if (event.key === 'Enter') {
+			submitSearch();
+		}
+	});
+	paramsEl.append(motorField('Поиск', search));
+
+	motorChoices = motor.options ?? [];
+	const select = document.createElement('select');
+	for (let index = 0; index < motorChoices.length; index++) {
+		const option = document.createElement('option');
+		option.value = String(index);
+		option.textContent = motorLabel(motorChoices[index]);
+		// По поиску список не режется размером монтa, поэтому широкому мотору нужна пометка: ядро ставить
+		// его позволяет, и человек должен видеть, что именно он ставит.
+		if (!motorChoices[index].fits) {
+			option.textContent += ' · не влезает';
+		}
+		select.append(option);
+	}
+	if (!motorChoices.length) {
+		const option = document.createElement('option');
+		option.value = '';
+		option.textContent = motor.search ? 'ни одного по этому слову' : 'список пуст';
+		select.append(option);
+	}
+	select.disabled = !motorChoices.length;
+	paramsEl.append(motorField('Из базы', select));
+
+	const fit = document.createElement('button');
+	fit.type = 'button';
+	fit.textContent = 'Поставить';
+	fit.disabled = !motorChoices.length;
+	fit.addEventListener('click', () => {
+		const choice = motorChoices[Number(select.value)];
+		if (choice) {
+			assignMotor(id, choice);
+		}
+	});
+	paramsEl.append(fit);
+
+	const hint = document.createElement('span');
+	hint.className = 'dim';
+	hint.textContent = `монт ⌀${fixed(motor.diameterMM, 1)} мм · влезающих ${motor.fitting}`
+		+ (motor.search ? ` · по слову «${motor.search}» найдено ${motor.total}` : '')
+		+ (motor.total > motorChoices.length ? `, показано ${motorChoices.length}` : '');
+	paramsEl.append(hint);
+}
+
+/** Одна строка ряда подписи над полем — как в drawParams, только для мотора. */
+function motorField(caption, node) {
+	const label = document.createElement('label');
+	const text = document.createElement('span');
+	text.textContent = caption;
+	label.append(text, node);
+	return label;
+}
+
+/** Подпись мотора в списке: чем он назван в базе вместе с задержкой, и за что он отвечает. */
+function motorLabel(motor) {
+	const parts = [motor.name || motor.designation || 'без обозначения'];
+	if (motor.manufacturer) {
+		parts.push(motor.manufacturer);
+	}
+	parts.push(`⌀${fixed(motor.diameterMM, 0)} мм`);
+	parts.push(`${fixed(motor.totalImpulseNs, 0)} Н·с`);
+	return parts.join(' ');
+}
+
+/**
+ * Ставит выбранный мотор в монт и перерисовывает всё, что он сдвинул: масса стартовая, центровка и
+ * полёт меняют весь дизайн, а не только деталь, в которой мотор лежит. Мотор называется digest'ом,
+ * которым он подписан в списке: обозначение в базе не единственно, и по одному ему назначение выбрало
+ * бы не тот вариант.
+ */
+async function assignMotor(id, choice) {
+	const started = performance.now();
+	try {
+		const response = await fetch(`/api/motor?component=${encodeURIComponent(id)}`
+			+ `&digest=${encodeURIComponent(choice.digest ?? '')}`
+			+ `&manufacturer=${encodeURIComponent(choice.manufacturer ?? '')}`
+			+ `&designation=${encodeURIComponent(choice.designation ?? '')}`
+			+ `&delay=${encodeURIComponent(choice.delay ?? -1)}`, { method: 'POST' });
+		if (!response.ok) {
+			setStatus(await response.text(), true);
+			return;
+		}
+		await redrawAfterChange(await response.json(), started, true);
+	} catch (error) {
+		setStatus(`ошибка: ${error.message}`, true);
 	}
 }
 
@@ -1146,7 +1291,7 @@ async function applyParam(name, value) {
  * same statics, so both come through here. The flight goes last because the engine costs more than all
  * the rest together, and a redrawn model is worth more to the person at the control than the new apogee.
  */
-async function redrawAfterChange(answer, started) {
+async function redrawAfterChange(answer, started, rereadPanel = false) {
 	report = answer;
 	const statsMillis = Math.round(performance.now() - started);
 
@@ -1157,7 +1302,9 @@ async function redrawAfterChange(answer, started) {
 	applyMesh(data, parts);
 	renderTree(parts);
 	// У panel уже готовые значения в том же ответе; после ползунка их там нет, и панель перечитывается.
-	if (answer.component) {
+	// После мотора — перечитывается всегда: ответ описывает деталь-монт, а человек стоит на узле
+	// «двигатель», и ряд этого узла живёт своим запросом.
+	if (answer.component && !rereadPanel) {
 		addableTypes = answer.addable ?? [];
 		drawParams(answer.component);
 	} else {

@@ -437,6 +437,72 @@ class DesignSessionTest {
 				"and a row that is not a number is not silently the first one");
 	}
 
+	/**
+	 * A motor of the thrust-curve database, picked the way the page picks one: the mount lists what it
+	 * holds and what fits it, a search narrows that, and fitting a different motor moves the mass and the
+	 * flight — which is the whole point of having a motor in the panel rather than the one the file
+	 * happened to carry.
+	 */
+	@Test
+	void motorListAndAssignmentFollowTheMount() throws Exception {
+		String path = System.getProperty("openrocket.twoStageFile");
+		Path twoStage = path == null ? null : Path.of(path);
+		Assumptions.assumeTrue(twoStage != null && Files.isReadable(twoStage), "two-stage design not present: " + path);
+
+		DesignSession session = new DesignSession();
+		session.open(twoStage);
+
+		String tree = session.treeJson();
+		String mount = motorMountId(tree);
+		String listed = session.motorJson(mount + "/motor", "");
+		assertTrue(listed.contains("\"mount\":true"), mount + " holds a motor in the design: " + listed);
+		assertTrue(listed.contains("\"current\":{\"digest\":\""),
+				"the motor the design carries must be reported, not an empty mount");
+		assertTrue(listed.contains("\"options\":[{\"digest\":\""), "and the database must answer with motors");
+		assertFalse(listed.contains("\"fits\":false"),
+				"the list without a search is limited to the mount, so nothing in it should be marked as not fitting");
+
+		String searched = session.motorJson(mount + "/motor", "Dart");
+		assertTrue(searched.contains("\"designation\":\"Dart\""), "a search by name finds the motor by name");
+		String digest = firstDigest(searched);
+
+		double apogeeBefore = session.simulate().apogeeM();
+		double massBefore = session.stats().massKg();
+		String report = session.setMotor(mount + "/motor", digest, "NoThrust", "Dart", 0);
+		assertTrue(report.contains("\"current\":{\"digest\":\"" + digest),
+				"the report after fitting a motor must name the motor that was fitted: " + report);
+		assertNotEquals(massBefore, session.stats().massKg(), "a different motor weighs differently");
+
+		SimulationReport flown = session.simulate();
+		assertTrue(flown.motors().stream().anyMatch(usage -> "Dart".equals(usage.designation())),
+				"the flight must be flown on the motor that was fitted, not the one the file carried: "
+						+ flown.motors());
+		assertTrue(Math.abs(flown.apogeeM() - apogeeBefore) > 1.0,
+				"a fraction of a newton-second cannot fly the rocket the C6 flew");
+
+		assertThrows(IllegalArgumentException.class,
+				() -> session.setMotor(mount + "/motor", "nosuchdigest", null, null, -1),
+				"a motor the database does not have is refused, not silently ignored");
+		assertFalse(session.motorJson(idOf(tree, "NoseCone"), "").contains("\"mount\":true"),
+				"a nose cone holds no motor, so it is not offered a motor row");
+	}
+
+	/** The mount of the first motor part in the tree, which is the row the page would have opened. */
+	private static String motorMountId(String tree) {
+		java.util.regex.Matcher matcher = java.util.regex.Pattern
+				.compile("\\{\"id\":\"([^\"]*)/motor\"").matcher(tree);
+		assertTrue(matcher.find(), "the design must have a motor part");
+		return matcher.group(1);
+	}
+
+	/** The digest of the first option of a motor list — what the page sends back when a row is chosen. */
+	private static String firstDigest(String motorJson) {
+		java.util.regex.Matcher matcher = java.util.regex.Pattern
+				.compile("\"options\":\\[\\{\"digest\":\"([^\"]+)\"").matcher(motorJson);
+		assertTrue(matcher.find(), "the list must offer options with a digest");
+		return matcher.group(1);
+	}
+
 	/** The tree id of the first row of a given type, as the page would have found it. */
 	private static String idOf(String tree, String type) {
 		java.util.regex.Matcher matcher = java.util.regex.Pattern
