@@ -4,6 +4,7 @@ const statusEl = document.getElementById('status');
 const inputEl = document.getElementById('file');
 const uploadEl = document.getElementById('upload');
 const loadButton = document.getElementById('load');
+const saveButton = document.getElementById('save');
 const controlsEl = document.getElementById('controls');
 const statsEl = document.getElementById('stats');
 const sceneEl = document.getElementById('scene');
@@ -270,6 +271,33 @@ async function applyUrlDimensions(query) {
 	}
 }
 
+/** Hands the edited design back to the browser as a .ork download. */
+async function saveDesign() {
+	saveButton.disabled = true;
+	try {
+		const response = await fetch('/api/save', { method: 'POST' });
+		if (!response.ok) {
+			setStatus(await response.text(), true);
+			return;
+		}
+		const disposition = response.headers.get('Content-Disposition') || '';
+		const name = disposition.match(/filename="?([^";]+)"?/)?.[1] || 'design-web.ork';
+		const blob = await response.blob();
+
+		const link = document.createElement('a');
+		link.href = URL.createObjectURL(blob);
+		link.download = name;
+		link.click();
+		// Revoking the object URL immediately cancels the download in some browsers.
+		setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+		setStatus(`сохранено ${name} · ${(blob.size / 1024).toFixed(0)} КБ`);
+	} catch (error) {
+		setStatus(`ошибка: ${error.message}`, true);
+	} finally {
+		saveButton.disabled = false;
+	}
+}
+
 async function main() {
 	resize();
 	window.addEventListener('resize', resize);
@@ -306,6 +334,7 @@ async function main() {
 	const query = new URLSearchParams(window.location.search);
 	loadButton.addEventListener('click', () => loadModel(inputEl.value.trim()));
 	uploadEl.addEventListener('change', () => loadModel(inputEl.value.trim()));
+	saveButton.addEventListener('click', saveDesign);
 
 	// A ?file= in the page URL makes a rendered design a shareable link.
 	inputEl.value = query.get('file') || await defaultPath();

@@ -2,13 +2,17 @@ package info.openrocket.webapi;
 
 import info.openrocket.core.document.OpenRocketDocument;
 import info.openrocket.core.file.GeneralRocketLoader;
+import info.openrocket.core.file.GeneralRocketSaver;
 import info.openrocket.core.file.RocketLoadException;
 import info.openrocket.core.rocketcomponent.BodyTube;
 import info.openrocket.core.rocketcomponent.EllipticalFinSet;
 import info.openrocket.core.rocketcomponent.Rocket;
 import info.openrocket.core.rocketcomponent.RocketComponent;
 import info.openrocket.core.rocketcomponent.TrapezoidFinSet;
+import info.openrocket.core.util.DecalNotFoundException;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -83,6 +87,28 @@ final class DesignSession {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Writes the open design back to the .ork format. GeneralRocketSaver is not the stream-oriented
+	 * {@code RocketSaver} — its public path goes through a file — so the archive is written to a
+	 * temporary file and handed back as bytes for the browser to download.
+	 *
+	 * @param warnings number of warnings the saver recorded, which the caller reports to the client
+	 */
+	synchronized Saved save() throws IOException, DecalNotFoundException {
+		GeneralRocketSaver saver = new GeneralRocketSaver();
+		Path temp = Files.createTempFile("openrocket-save-", ".ork");
+		try {
+			saver.save(temp.toFile(), document);
+			return new Saved(Files.readAllBytes(temp), saver.getWarnings().size());
+		} finally {
+			Files.deleteIfExists(temp);
+		}
+	}
+
+	/** The archive and what the core had to say about writing it. */
+	record Saved(byte[] content, int warnings) {
 	}
 
 	private Rocket requireRocket() {

@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -56,6 +57,33 @@ class DesignSessionTest {
 		assertTrue(dimensions.contains("\"name\":\"bodyTubeLength\""), "the body tube length should be editable");
 		assertTrue(dimensions.contains("\"min\":") && dimensions.contains("\"max\":"),
 				"the client builds its slider from min and max");
+	}
+
+	@Test
+	void savedDesignLoadsBackWithTheSameNumbers() throws Exception {
+		DesignSession session = new DesignSession();
+		session.open(sample);
+		session.setDimension("bodyTubeLength", 0.001);
+
+		MeshBuffers before = session.mesh();
+		double massBefore = session.stats().massKg();
+
+		DesignSession.Saved saved = session.save();
+		assertTrue(saved.content().length > 0, "the archive should not be empty");
+
+		Path temp = Files.createTempFile("web-api-roundtrip-", ".ork");
+		try {
+			Files.write(temp, saved.content());
+			DesignSession reloaded = new DesignSession();
+			reloaded.open(temp);
+
+			MeshBuffers after = reloaded.mesh();
+			assertTrue(Arrays.equals(before.indices(), after.indices()), "the saved file must hold the same triangles");
+			assertEquals(before.boundsMax()[0], after.boundsMax()[0], 1e-3, "the saved bounds must match the model");
+			assertEquals(massBefore, reloaded.stats().massKg(), 1e-3, "the saved mass must match the model");
+		} finally {
+			Files.deleteIfExists(temp);
+		}
 	}
 
 	@Test

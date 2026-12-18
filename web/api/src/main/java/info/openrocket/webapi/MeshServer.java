@@ -57,6 +57,7 @@ public final class MeshServer {
 		http.createContext("/api/mesh", exchange -> server.handleMesh(exchange, defaultInput));
 		http.createContext("/api/stats", exchange -> server.handleStats(exchange, defaultInput));
 		http.createContext("/api/param", exchange -> server.handleParam(exchange, defaultInput));
+		http.createContext("/api/save", exchange -> server.handleSave(exchange, defaultInput));
 		http.createContext("/api/health", exchange -> server.handleText(exchange, server.health(defaultInput)));
 		http.createContext("/", server::handleStatic);
 		http.setExecutor(Executors.newFixedThreadPool(2));
@@ -176,6 +177,37 @@ public final class MeshServer {
 
 	private String report(ModelStats stats) {
 		return "{\"dimensions\":" + session.dimensionsJson() + ",\"stats\":" + stats.toJson() + "}";
+	}
+
+	/**
+	 * Writes the open design back to the .ork format and hands the archive to the browser. The
+	 * download is the side effect; the point is the round trip — what comes back out must load back
+	 * in with the same numbers.
+	 */
+	private void handleSave(HttpExchange exchange, Path defaultInput) throws IOException {
+		try {
+			if (!session.isOpen()) {
+				session.open(defaultInput);
+			}
+			DesignSession.Saved saved = session.save();
+			exchange.getResponseHeaders().set("Content-Type", "application/zip");
+			exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + saveName() + '"');
+			exchange.getResponseHeaders().set("X-Ork-Warnings", String.valueOf(saved.warnings()));
+			exchange.sendResponseHeaders(200, saved.content().length);
+			try (OutputStream out = exchange.getResponseBody()) {
+				out.write(saved.content());
+			}
+		} catch (Exception e) {
+			sendText(exchange, 400, "save failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+		}
+	}
+
+	/** Download name: the open file with a {@code -web} suffix, so a saved design is recognisable. */
+	private String saveName() {
+		Path source = session.source();
+		String name = source == null ? "design" : source.getFileName().toString();
+		int dot = name.lastIndexOf('.');
+		return (dot > 0 ? name.substring(0, dot) : name) + "-web.ork";
 	}
 
 	private void handleStatic(HttpExchange exchange) throws IOException {
