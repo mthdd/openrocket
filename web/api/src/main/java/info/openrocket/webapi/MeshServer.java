@@ -19,7 +19,8 @@ import java.util.concurrent.Executors;
  * Serves the triangle data of a design plus the debug page, on the JDK's built-in HTTP server:
  * {@code /} for the page, {@code /api/mesh} for the geometry, {@code /api/stats} for the static
  * numbers together with the dimensions that can be edited, {@code /api/param} to change one of them,
- * and {@code /api/health} for diagnostics. The design stays open in memory between requests, so a
+ * {@code /api/component} to read and change the parameters of one component of the tree, and
+ * {@code /api/health} for diagnostics. The design stays open in memory between requests, so a
  * dimension change does not reload the file.
  *
  * <p>The mesh body is big-endian and fixed-layout, so the client needs no JSON parsing for the
@@ -57,6 +58,7 @@ public final class MeshServer {
 		http.createContext("/api/mesh", exchange -> server.handleMesh(exchange, defaultInput));
 		http.createContext("/api/stats", exchange -> server.handleStats(exchange, defaultInput));
 		http.createContext("/api/tree", exchange -> server.handleTree(exchange, defaultInput));
+	http.createContext("/api/component", exchange -> server.handleComponent(exchange, defaultInput));
 		http.createContext("/api/param", exchange -> server.handleParam(exchange, defaultInput));
 		http.createContext("/api/simulate", exchange -> server.handleSimulate(exchange, defaultInput));
 		http.createContext("/api/save", exchange -> server.handleSave(exchange, defaultInput));
@@ -159,14 +161,63 @@ public final class MeshServer {
 	}
 
 	/**
+	 * The parameters of one component, named by the tree id the page holds. With {@code name} and
+	 * {@code value} the field is changed first and the same body answers, so that an edit in the panel
+	 * refreshes the model exactly as a slider does and the page never asks twice for what it just moved.
+	 */
+	private void handleComponent(HttpExchange exchange, Path defaultInput) throws IOException {
+		Map<String, String> query = parseQuery(queryParam(exchange));
+		String id = query.get("component");
+		if (id == null) {
+			sendText(exchange, 400, "component is required");
+			return;
+		}
+
+		try {
+			if (!session.isOpen()) {
+				session.open(defaultInput);
+			}
+			String name = query.get("name");
+			String value = query.get("value");
+			if (name != null && !name.isBlank() && value != null && !value.isBlank()
+					&& !session.setComponentField(id, name, value)) {
+				sendText(exchange, 404, "no component " + id + " with field " + name);
+				return;
+			}
+			// The statics before the panel: the mass a panel line shows is the one the last mass
+			// calculation left on the component, and asking for the statics is what runs that calculation.
+			ModelStats stats = session.stats();
+			String panel = session.componentJson(id);
+			if (panel == null) {
+				sendText(exchange, 404, "no component with id: " + id);
+				return;
+			}
+			sendJson(exchange, 200, "{\"component\":" + panel + ",\"dimensions\":"
+					+ session.dimensionsJson() + ",\"stats\":" + stats.toJson() + "}");
+		} catch (Exception e) {
+			sendText(exchange, 400, "component failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+		}
+	}
+
+	/**
 	 * Flies the open design once and answers with the numbers of that flight. Slower than the statics
 	 * because the engine integrates the trajectory, and it says so in the response so that the page can
 	 * show which of its numbers cost what.
+	 *
+	 * <p>Any query parameter names a launch condition and is applied before flying, so one request both
+	 * changes the conditions and reports what they were; with no parameters the session's stored
+	 * conditions stand, which is why the answer carries them.</p>
 	 */
 	private void handleSimulate(HttpExchange exchange, Path defaultInput) throws IOException {
 		try {
 			if (!session.isOpen()) {
 				session.open(defaultInput);
+			}
+			for (Map.Entry<String, String> parameter : parseQuery(queryParam(exchange)).entrySet()) {
+				if (!session.setCondition(parameter.getKey(), parameter.getValue())) {
+					sendText(exchange, 400, "no condition named: " + parameter.getKey());
+					return;
+				}
 			}
 			long started = System.nanoTime();
 			SimulationReport flight = session.simulate();

@@ -12,6 +12,7 @@ import java.util.Arrays;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -222,5 +223,133 @@ class DesignSessionTest {
 		assertEquals(305.03, flight.apogeeM(), 1.0, "the sustainer's apogee, in the range two C6 stages give");
 		assertEquals(65.88, flight.flightTimeS(), 1.0, "the flight includes the descent under the parachute");
 		assertTrue(flight.flightTimeS() > flight.timeToApogeeS(), "the descent must outlast the climb");
+		// The two numbers the page shows next to them: a soft landing under the parachute, and the delay
+		// that would have put the ejection at the top of the coast.
+		assertEquals(5.81, flight.groundHitVelocityMs(), 0.5, "the landing speed under the parachute");
+		assertEquals(4.80, flight.optimumDelayS(), 0.5, "the ejection delay that would give the highest apogee");
+
+		// The curve the page draws comes from the same branch as the numbers above, so the two must agree
+		// at both ends: it starts at ignition, ends where the engine stopped, and tops out at the apogee.
+		assertTrue(flight.series().size() > 10, "a minute of flight must carry a curve worth drawing");
+		assertTrue(flight.series().size() <= 201,
+				"but the answer must stay small enough to send after every slider move");
+		assertEquals(0.0, flight.series().get(0).timeS(), 1e-9, "the curve starts at ignition");
+		assertEquals(flight.flightTimeS(), flight.series().get(flight.series().size() - 1).timeS(), 0.06,
+				"the curve must reach the last step the engine integrated");
+		double sampledApogee = flight.series().stream().mapToDouble(SimulationReport.Sample::altitudeM).max().orElse(0);
+		assertEquals(flight.apogeeM(), sampledApogee, 1.0,
+				"the sampled curve must top out where the answer says the apogee is");
+		assertTrue(flight.moments().stream()
+						.anyMatch(moment -> moment.type().equals("RECOVERY_DEVICE_DEPLOYMENT")),
+				"the events must say when the parachute left the tube: " + flight.moments());
+		assertEquals(1, flight.otherBranches().size(), "the separated stage must be drawable too");
+		assertEquals("Booster", flight.otherBranches().get(0).name(), "and named as the core names it");
+		assertTrue(flight.otherBranches().get(0).series().size() > 10, "with a curve of its own");
+		// The wire format is what the page iterates, and it broke once on a missing bracket that no
+		// assertion on the record could see.
+		assertTrue(flight.toJson().contains("\"otherBranches\":[[\"Booster\",[["),
+				"the points of a branch must be nested inside that branch's own array");
+	}
+
+	/**
+	 * Conditions are part of the answer and of the session, not of the request that happened to carry
+	 * them: the page changes one field at a time, so a value it set must still be in force — and visible
+	 * — after every request that follows it.
+	 *
+	 * <p>The wind is what is changed here because it is what a person actually sets, and it is changed
+	 * on the core's own wind model: the two trajectories differ by what the engine integrated, not by
+	 * anything this harness estimates.</p>
+	 */
+	@Test
+	void launchConditionsSurviveRequestsAndMoveTheFlight() throws Exception {
+		DesignSession session = new DesignSession();
+		session.open(sample);
+
+		SimulationReport calm = session.simulate();
+		assertEquals(36.875, calm.apogeeM(), 0.05, "a new session must fly under the conditions the core "
+				+ "gives a new simulation, which is the only way its numbers are comparable with the desktop");
+
+		assertTrue(session.setCondition("windAverageMs", "8"));
+		assertTrue(session.setCondition("launchAltitudeM", "1500"));
+		assertFalse(session.setCondition("windy", "8"), "an unknown condition must be refused");
+
+		SimulationReport gusty = session.simulate();
+		assertEquals(8.0, gusty.conditions().windAverageMs(), 1e-9,
+				"the answer must report the wind it was flown under");
+		assertEquals(1500.0, gusty.conditions().launchAltitudeM(), 1e-9, "...and the altitude of the launch site");
+		assertNotEquals(calm.apogeeM(), gusty.apogeeM(), 0.05, "the wind must change the flight, not just its label");
+	}
+
+	/**
+	 * The page offers the configurations the design carries and sends back the key it was given, so a
+	 * key must be accepted as it came out — and an unknown one must be refused rather than silently
+	 * flying something else.
+	 */
+	@Test
+	void answerOffersTheConfigurationsThePageCanChoose() throws Exception {
+		DesignSession session = new DesignSession();
+		session.open(sample);
+		SimulationReport flight = session.simulate();
+
+		assertFalse(flight.configurations().isEmpty(), "every design carries at least its default configuration");
+		assertTrue(flight.configurations().stream()
+						.anyMatch(option -> option.key().equals(flight.configuration())),
+				"the configuration that flew must be one of the offered ones: " + flight.configurations());
+		assertFalse(flight.motors().isEmpty(), "a flight must be attributed to the motors that flew it");
+		assertTrue(session.setCondition("configuration", flight.configuration()),
+				"the key the page was given must be accepted back");
+		assertEquals(flight.apogeeM(), session.simulate().apogeeM(), 1e-9,
+				"re-selecting the configuration the design already chose must fly the same flight");
+
+		IllegalArgumentException unknown = assertThrows(IllegalArgumentException.class,
+				() -> session.setCondition("configuration", "no-such-key"));
+		assertTrue(unknown.getMessage().contains("no flight configuration"), unknown.getMessage());
+	}
+
+	/**
+	 * The panel of a component is what a person edits on the page, so the fields it lists must be the
+	 * ones the core really holds, and a number sent to it must mean what the label next to it says. The
+	 * two dimensions the harness picked out of the tree are covered by
+	 * {@link #dimensionChangeMovesGeometryAndNumbers()}; this covers every other component, which is
+	 * named by its tree id and reaches the core through {@code /api/component}.
+	 */
+	@Test
+	void componentPanelEditsTheComponentItDescribes() throws Exception {
+		DesignSession session = new DesignSession();
+		session.open(sample);
+
+		java.util.regex.Matcher row = java.util.regex.Pattern
+				.compile("\\{\"id\":\"([^\"]*)\",\"name\":\"[^\"]*\",\"type\":\"BodyTube\"")
+				.matcher(session.treeJson());
+		assertTrue(row.find(), "the sample design must have a body tube in its tree");
+		String tubeId = row.group(1);
+
+		String panel = session.componentJson(tubeId);
+		assertTrue(panel != null && panel.contains("\"name\":\"length\""),
+				"the panel of a body tube must offer its length: " + panel);
+		assertTrue(panel.contains("\"kind\":\"stat\""),
+				"and show what the mass calculation makes of the component");
+
+		double before = session.mesh().boundsMax()[0];
+		assertTrue(session.setComponentField(tubeId, "length", "20"), "a listed field must be settable by name");
+		assertFalse(session.setComponentField(tubeId, "noSuchField", "1"), "an unknown field must be refused");
+		assertFalse(session.setComponentField("9/9/9", "length", "1"), "an unknown component must be refused");
+
+		// Twenty means twenty millimetres, the unit printed next to the field — not twenty metres, and not
+		// twenty divided by a thousand. The core stores metres, so this is where those two meet.
+		java.util.regex.Matcher value = java.util.regex.Pattern
+				.compile("\"name\":\"length\".*?\"value\":([0-9.eE+-]+)").matcher(session.componentJson(tubeId));
+		assertTrue(value.find(), "the panel must report the length it kept");
+		assertEquals(20.0, Double.parseDouble(value.group(1)), 0.01, "a field keeps the unit it was printed in");
+		assertTrue(session.mesh().boundsMax()[0] < before, "a shorter tube must shorten the model");
+
+		java.util.regex.Matcher cone = java.util.regex.Pattern
+				.compile("\\{\"id\":\"([^\"]*)\",\"name\":\"[^\"]*\",\"type\":\"NoseCone\"")
+				.matcher(session.treeJson());
+		assertTrue(cone.find(), "the sample design must have a nose cone");
+		String conePanel = session.componentJson(cone.group(1));
+		assertTrue(conePanel != null && conePanel.contains("\"kind\":\"choice\"")
+				&& conePanel.contains("\"options\":["),
+				"a nose cone must offer the shapes the core knows, with the core's own names: " + conePanel);
 	}
 }

@@ -1,14 +1,18 @@
 package info.openrocket.webapi;
 
 import info.openrocket.core.document.OpenRocketDocument;
+import info.openrocket.core.document.Simulation;
 import info.openrocket.core.file.GeneralRocketLoader;
 import info.openrocket.core.file.GeneralRocketSaver;
 import info.openrocket.core.file.RocketLoadException;
 import info.openrocket.core.rocketcomponent.BodyTube;
 import info.openrocket.core.rocketcomponent.EllipticalFinSet;
+import info.openrocket.core.rocketcomponent.FlightConfiguration;
+import info.openrocket.core.rocketcomponent.FlightConfigurationId;
 import info.openrocket.core.rocketcomponent.Rocket;
 import info.openrocket.core.rocketcomponent.RocketComponent;
 import info.openrocket.core.rocketcomponent.TrapezoidFinSet;
+import info.openrocket.core.simulation.SimulationOptions;
 import info.openrocket.core.simulation.exception.SimulationException;
 import info.openrocket.core.util.DecalNotFoundException;
 
@@ -51,10 +55,31 @@ final class DesignSession {
 	/** The mesh last handed out, so that {@link #treeJson()} cannot disagree with what the client drew. */
 	private MeshBuffers lastMesh;
 
+	/**
+	 * Launch conditions kept between requests. A flight number means nothing to a reader who cannot see
+	 * the wind and the altitude it was flown under, and a page that resent them on every parameter change
+	 * would drift out of step with its own inputs as soon as one request failed.
+	 *
+	 * <p>They are taken from a throwaway {@link Simulation} rather than built here, because that is the
+	 * object the core fills with the launch conditions a new simulation gets — the launch preferences
+	 * among them. A bare {@code new SimulationOptions()} flattens those preferences to its own zeros and
+	 * flies a different flight: on the sample design it reaches 182&nbsp;m where the conditions the
+	 * desktop starts a simulation with reach 37&nbsp;m, the turbulence being what tips an unstable
+	 * rocket over. Taking them from the core is also what keeps a harness number comparable with the
+	 * desktop number for the same design.</p>
+	 */
+	private SimulationOptions conditions;
+
+	/** Flight configuration the page selected, or {@code null} for the one the design selects itself. */
+	private FlightConfigurationId configuration;
+
 	synchronized void open(Path file) throws RocketLoadException {
 		document = new GeneralRocketLoader(file.toFile()).load();
 		source = file;
 		lastMesh = null;
+		// Both the conditions and the configuration belong to a design, so the previous one's mean nothing here.
+		conditions = new Simulation(requireRocket()).getOptions();
+		configuration = null;
 		bindDimensions();
 	}
 
@@ -77,11 +102,67 @@ final class DesignSession {
 	}
 
 	/**
-	 * Flies the open design once through the simulation engine of the core. Synchronized like the rest:
-	 * the engine walks the component tree, and a mesh request must not reshape it at the same moment.
+	 * Flies the open design once through the simulation engine of the core, under the conditions this
+	 * session holds. Synchronized like the rest: the engine walks the component tree, and a mesh request
+	 * must not reshape it at the same moment.
 	 */
 	synchronized SimulationReport simulate() throws SimulationException {
-		return SimulationReport.of(requireRocket());
+		return SimulationReport.of(requireRocket(), conditions, configuration);
+	}
+
+	/**
+	 * Changes one launch condition, named as {@code /api/simulate} names it in its answer so that the
+	 * page reads and writes one spelling. {@code configuration} takes the key of a configuration the
+	 * design offers rather than a number.
+	 *
+	 * @return false when no condition has that name, which the caller reports as a bad request
+	 * @throws IllegalArgumentException when a value is not a number, or names a configuration the open
+	 *                                  design does not carry
+	 */
+	synchronized boolean setCondition(String name, String value) {
+		switch (name) {
+			case "launchRodLengthM" -> conditions.setLaunchRodLength(number(name, value));
+			case "launchAltitudeM" -> conditions.setLaunchAltitude(number(name, value));
+			case "windAverageMs" -> conditions.setWindSpeedAverage(number(name, value));
+			case "windDeviationMs" -> conditions.setWindSpeedDeviation(number(name, value));
+			case "turbulenceIntensity" -> conditions.setWindTurbulenceIntensity(number(name, value));
+			case "launchIntoWind" -> conditions.setLaunchIntoWind(yesNo(name, value));
+			case "standardAtmosphere" -> conditions.setISAAtmosphere(yesNo(name, value));
+			case "configuration" -> configuration = withConfiguration(value);
+			default -> {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** @throws IllegalArgumentException when the open design carries no configuration with that key */
+	private FlightConfigurationId withConfiguration(String key) {
+		FlightConfigurationId id = new FlightConfigurationId(key);
+		for (FlightConfiguration option : requireRocket().getFlightConfigurations()) {
+			if (id.equals(option.getFlightConfigurationID())) {
+				return id;
+			}
+		}
+		throw new IllegalArgumentException("no flight configuration with key: " + key);
+	}
+
+	private static double number(String name, String value) {
+		try {
+			return Double.parseDouble(value);
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException(name + " is not a number: " + value);
+		}
+	}
+
+	private static boolean yesNo(String name, String value) {
+		if ("true".equalsIgnoreCase(value) || "1".equals(value)) {
+			return true;
+		}
+		if ("false".equalsIgnoreCase(value) || "0".equals(value)) {
+			return false;
+		}
+		throw new IllegalArgumentException(name + " is not true or false: " + value);
 	}
 
 	/**
@@ -146,6 +227,38 @@ final class DesignSession {
 				+ ",\"depth\":" + depth
 				+ ",\"slices\":[" + ranges + "]"
 				+ "}";
+	}
+
+	/**
+	 * The parameters of one component, named by the tree id the page already holds, or {@code null} when
+	 * the open design carries no component with that id.
+	 */
+	synchronized String componentJson(String id) {
+		RocketComponent component = findComponent(id);
+		return component == null ? null : ComponentPanel.of(component).json();
+	}
+
+	/**
+	 * Changes one field of one component. The field is looked up the way the panel listed it, so a name
+	 * the page was never shown is refused instead of reaching some other setter on the component.
+	 *
+	 * @return false when the design has no such component or the component has no such field
+	 * @throws IllegalArgumentException when the core rejects the value, which the caller reports as a
+	 *                                  bad request rather than as a design in an unknown state
+	 */
+	synchronized boolean setComponentField(String id, String name, String value) {
+		RocketComponent component = findComponent(id);
+		return component != null && ComponentPanel.of(component).set(name, value);
+	}
+
+	/** Finds a component by the identifier {@link #treeJson()} hands out; the rocket itself is {@code ""}. */
+	private RocketComponent findComponent(String id) {
+		for (RocketComponent component : requireRocket()) {
+			if (MeshBuffers.treeId(component).equals(id)) {
+				return component;
+			}
+		}
+		return null;
 	}
 
 	/** The editable dimensions with their current values, as a JSON array. */

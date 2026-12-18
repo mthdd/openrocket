@@ -1,0 +1,136 @@
+// Measure the page at a real phone viewport over CDP: `--window-size` alone does not change
+// clientWidth in headless Chrome, and a "mobile" run that measures 1440 px proves nothing.
+//
+//   node web/tools/mobile-probe.mjs [url] [width] [height]
+//
+// Prints the viewport, then the width each row of the page actually took and how far past the right
+// edge it reached — the row whose `over` is positive is what drags the page into horizontal scroll.
+const chrome = process.env.CHROME || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const url = process.argv[2] || 'http://127.0.0.1:8081/';
+const width = Number(process.argv[3] || 430);
+const height = Number(process.argv[4] || 940);
+const port = 9333;
+
+import { spawn } from 'node:child_process';
+
+const browser = spawn(chrome, ['--headless=new', '--disable-gpu', '--hide-scrollbars',
+	`--remote-debugging-port=${port}`, '--window-size=1400,1000', 'about:blank'], { stdio: 'ignore' });
+
+const waitFor = async (what, attempts = 60) => {
+	for (let attempt = 0; attempt < attempts; attempt++) {
+		try {
+			const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+			const found = targets.find(what);
+			if (found) {
+				return found;
+			}
+		} catch {
+			// Chrome has not opened the debugging port yet.
+		}
+		await new Promise((done) => setTimeout(done, 250));
+	}
+	throw new Error('chrome devtools endpoint not found');
+};
+
+const target = await waitFor((entry) => entry.type === 'page');
+const socket = new WebSocket(target.webSocketDebuggerUrl);
+await new Promise((done, fail) => {
+	socket.onopen = done;
+	socket.onerror = fail;
+});
+
+let nextId = 0;
+const waiting = new Map();
+socket.onmessage = (event) => {
+	const answer = JSON.parse(event.data);
+	if (answer.id && waiting.has(answer.id)) {
+		const { resolve, reject } = waiting.get(answer.id);
+		waiting.delete(answer.id);
+		answer.error ? reject(new Error(JSON.stringify(answer.error))) : resolve(answer.result);
+	}
+};
+const send = (method, params = {}) => new Promise((resolve, reject) => {
+	const id = ++nextId;
+	waiting.set(id, { resolve, reject });
+	socket.send(JSON.stringify({ id, method, params }));
+});
+
+await send('Page.enable');
+await send('Emulation.setDeviceMetricsOverride',
+	{ width, height, deviceScaleFactor: 2, mobile: true });
+await send('Page.navigate', { url });
+// The page loads three.js from a CDN and then asks the server for mesh, statics and a flight.
+await new Promise((done) => setTimeout(done, 12000));
+
+const expression = `(() => {
+		const de = document.documentElement;
+		const ids = ['status', 'controls', 'stats', 'main', 'tree', 'scene', 'params',
+			'trajectory', 'trajectory-caption', 'flight', 'conditions'];
+		const rows = ids.map((id) => {
+			const element = document.getElementById(id);
+			if (!element) {
+				return [id, 'нет'];
+			}
+			const box = element.getBoundingClientRect();
+			return [id, Math.round(box.width), element.scrollWidth, Math.round(box.right),
+				Math.round(box.right - de.clientWidth)];
+		});
+		return JSON.stringify({ viewport: [de.clientWidth, de.scrollWidth],
+			address: window.location.search,
+			status: document.getElementById('status').textContent.slice(0, 60),
+			controls: document.getElementById('controls').textContent.replace(/\s+/g, ' ').trim(),
+			// Значения полей, а не только подписи: "10" в поле после правки — это то, что осталось в ядре.
+			params: Array.from(document.querySelectorAll('#params label')).map((label) => {
+				const field = label.querySelector('input, select');
+				return label.querySelector('span').textContent + '='
+					+ (field ? field.value : label.querySelector('output').textContent);
+			}).join(' · ').slice(0, 260),
+			flight: document.getElementById('flight').textContent.replace(/\s+/g, ' ').trim().slice(0, 120),
+			rows });
+	})()`;
+let probe = await send('Runtime.evaluate', { returnByValue: true, expression });
+console.log(probe.result.value);
+
+// The same numbers as a table, so an overflowing row is obvious at a glance.
+const parsed = JSON.parse(probe.result.value);
+console.log(`viewport ${parsed.viewport[0]} x ${width ? height : 0}, page scrollWidth ${parsed.viewport[1]}`);
+for (const row of parsed.rows) {
+	console.log(row === 'нет' ? row : `${String(row[0]).padEnd(20)} width ${String(row[1]).padStart(5)}  right ${String(row[3]).padStart(5)}  over ${String(row[4]).padStart(5)}`);
+}
+
+// Шестой аргумент, "Подпись поля=значение": страницу подталкивают так, как это делает палец — полю дают
+// значение и посылают change, — а числа после этого приходят с сервера, а не из того, что было набрано.
+const edit = process.argv[6];
+if (edit) {
+	const [caption, ...rest] = edit.split('=');
+	const value = rest.join('=');
+	const typed = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+		const wanted = ${JSON.stringify(caption)};
+		for (const label of document.querySelectorAll('#params label')) {
+			const input = label.querySelector('input, select');
+			if (input && label.querySelector('span').textContent.startsWith(wanted)) {
+				input.value = ${JSON.stringify(value)};
+				input.dispatchEvent(new Event('change', { bubbles: true }));
+				return 'правю ' + wanted + ' = ' + ${JSON.stringify(value)};
+			}
+		}
+		return 'нет поля ' + wanted + ' в панели';
+	})()` });
+	console.log(typed.result.value);
+	// Правка стоит сетки, дерева и симуляции, поэтому ответ не мгновенный.
+	await new Promise((done) => setTimeout(done, 9000));
+	const after = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
+	console.log(`после: ${after.params} | ${after.status}`);
+}
+
+// A screenshot through the same emulation, because the numbers say nothing about what a person sees.
+const shot = process.argv[5];
+if (shot) {
+	const { readFileSync, writeFileSync } = await import('node:fs');
+	const image = await send('Page.captureScreenshot', { format: 'png' });
+	writeFileSync(shot, Buffer.from(image.data, 'base64'));
+	console.log(`screenshot ${shot} (${readFileSync(shot).length} bytes)`);
+}
+
+socket.close();
+browser.kill();

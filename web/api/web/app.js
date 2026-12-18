@@ -8,7 +8,11 @@ const saveButton = document.getElementById('save');
 const controlsEl = document.getElementById('controls');
 const statsEl = document.getElementById('stats');
 const treeEl = document.getElementById('tree');
+const paramsEl = document.getElementById('params');
 const flightEl = document.getElementById('flight');
+const trajectoryEl = document.getElementById('trajectory');
+const trajectoryCaptionEl = document.getElementById('trajectory-caption');
+const conditionsEl = document.getElementById('conditions');
 const seeThroughEl = document.getElementById('seeThrough');
 const sceneEl = document.getElementById('scene');
 
@@ -16,6 +20,8 @@ const sceneEl = document.getElementById('scene');
 let report = null;
 /** Last component tree, kept so that a selection can name the component it fell on. */
 let parts = [];
+/** Last flight the server reported, kept so that a resize redraws the plot rather than stretching it. */
+let lastFlight = null;
 
 let statusText = 'ожидание…';
 let statusIsError = false;
@@ -107,6 +113,10 @@ function resize() {
 	document.documentElement.dataset.layout =
 		`${width}x${height}@${renderer.getPixelRatio().toFixed(2)}`
 		+ ` page ${document.documentElement.scrollHeight}/${document.documentElement.clientHeight}`;
+	// The plot lives in device pixels too, so a resized window needs it redrawn rather than stretched.
+	if (lastFlight) {
+		drawTrajectory(lastFlight);
+	}
 }
 
 /** Mesh bodies are big-endian; see MeshServer's class documentation for the layout. */
@@ -243,6 +253,10 @@ function selectPart(id) {
 	const part = parts.find(candidate => candidate.id === id);
 	selectionText = part ? ` · выбрано ${part.name}` : '';
 	renderStatus();
+	// Выбор в адресе: ссылка должна вернуть не только те же размеры, но и открытую панель того же
+	// компонента — иначе делиться ссылкой на найденную деталь пришлось бы словами.
+	setUrlParam('sel', id);
+	renderComponentPanel(id);
 }
 
 function applySelection() {
@@ -253,6 +267,124 @@ function applySelection() {
 	}
 	for (const button of treeEl.querySelectorAll('button')) {
 		button.classList.toggle('selected', button.dataset.id === selectedId);
+	}
+}
+
+/**
+ * Панель параметров выбранного компонента. Список полей приходит с сервера, а не догадывается по
+ * дереву: ядро хранит в компоненте числа, которых у страницы нет (радиусы, форма, тип массы), и только
+ * оно способно сказать, что осталось после правки — значение вне диапазона ядро вправе не принять.
+ */
+async function renderComponentPanel(id) {
+	paramsEl.dataset.selected = id;
+	if (id.endsWith('/motor')) {
+		drawParams({ id, name: 'двигатель', fields: [] },
+			'мотор выбирается из базы тяговых кривых — его параметры добавим отдельно');
+		return;
+	}
+	try {
+		const response = await fetch(`/api/component?component=${encodeURIComponent(id)}`);
+		if (!response.ok) {
+			throw new Error(await response.text());
+		}
+		const answer = await response.json();
+		// За время запроса человек успел кликнуть другую деталь: поздний ответ не должен перезатереть панель.
+		if (paramsEl.dataset.selected !== id) {
+			return;
+		}
+		drawParams(answer.component);
+	} catch (error) {
+		drawParams({ id, name: 'параметры', fields: [] }, error.message);
+	}
+}
+
+/** Draws one component's fields as a row of inputs, the shape the conditions row already taught. */
+function drawParams(component, note) {
+	paramsEl.textContent = '';
+	const head = document.createElement('span');
+	head.className = 'head';
+	head.textContent = component.name;
+	paramsEl.append(head);
+
+	if (!component.fields.length) {
+		const hint = document.createElement('span');
+		hint.className = 'dim';
+		hint.textContent = note || 'нет полей, которые эта сборка умеет править';
+		paramsEl.append(hint);
+		return;
+	}
+
+	for (const field of component.fields) {
+		const label = document.createElement('label');
+		const caption = document.createElement('span');
+		caption.textContent = field.unit ? `${field.label}, ${field.unit}` : field.label;
+
+		if (field.kind === 'stat') {
+			const shown = document.createElement('output');
+			shown.textContent = fixed(field.value, field.value >= 100 ? 0 : 1);
+			label.append(caption, shown);
+			paramsEl.append(label);
+			continue;
+		}
+
+		let input;
+		if (field.kind === 'choice') {
+			input = document.createElement('select');
+			for (const [value, text] of field.options) {
+				const option = document.createElement('option');
+				option.value = value;
+				option.textContent = text;
+				input.append(option);
+			}
+			input.value = field.value;
+			input.addEventListener('change', () => applyComponentField(component.id, field.name, input.value));
+		} else if (field.kind === 'text') {
+			input = document.createElement('input');
+			input.type = 'text';
+			input.value = field.value ?? '';
+			input.required = true;
+			// Имя правят с клавиатуры телефона, и заканчивается оно не в такт событию change:
+			// отправляем, когда поле потеряло фокус или когда по нему ударили Enter.
+			input.addEventListener('change', () => applyComponentField(component.id, field.name,
+				input.value.trim()));
+		} else {
+			input = document.createElement('input');
+			input.type = 'number';
+			input.min = field.min;
+			input.max = field.max;
+			input.step = 'any';
+			input.value = field.value;
+			input.addEventListener('change', () => {
+				if (Number.isNaN(input.valueAsNumber)) {
+					renderComponentPanel(component.id);
+					return;
+				}
+				applyComponentField(component.id, field.name, String(input.valueAsNumber));
+			});
+		}
+		label.append(caption, input);
+		paramsEl.append(label);
+	}
+}
+
+/**
+ * Changes one field of the selected component and redraws what depends on it. The answer carries the
+ * panel and the statics together, so the values shown afterwards are the ones the core kept rather than
+ * the ones that were typed.
+ */
+async function applyComponentField(id, name, value) {
+	const started = performance.now();
+	try {
+		const query = `component=${encodeURIComponent(id)}&name=${encodeURIComponent(name)}`
+			+ `&value=${encodeURIComponent(value)}`;
+		const response = await fetch(`/api/component?${query}`, { method: 'POST' });
+		if (!response.ok) {
+			setStatus(await response.text(), true);
+			return;
+		}
+		await redrawAfterChange(await response.json(), started);
+	} catch (error) {
+		setStatus(`ошибка: ${error.message}`, true);
 	}
 }
 
@@ -324,9 +456,10 @@ function fixed(value, digits) {
  * the engine an order of magnitude more than the statics: the page keeps its sliders responsive by
  * drawing everything it can before asking.
  */
-async function fetchFlight() {
+async function fetchFlight(changed) {
 	try {
-		const response = await fetch('/api/simulate');
+		const query = changed ? new URLSearchParams(changed).toString() : '';
+		const response = await fetch(`/api/simulate${query ? `?${query}` : ''}`);
 		const text = await response.text();
 		return response.ok ? JSON.parse(text) : { error: text };
 	} catch (error) {
@@ -348,11 +481,26 @@ function renderFlight(answer) {
 	}
 
 	const flight = answer.flight;
+	lastFlight = flight;
 	flightEl.append(
 		statItem('апогей', `${fixed(flight.apogeeM, 1)} м`),
 		statItem('макс. скорость', `${fixed(flight.maxVelocityMs, 1)} м/с`),
 		statItem('время', `${fixed(flight.flightTimeS, 2)} с`),
-		statItem('перегрузка', `${fixed(flight.maxAccelerationG, 1)} g`));
+		statItem('перегрузка', `${fixed(flight.maxAccelerationG, 1)} g`),
+		// Both come from the same pass of the engine and both answer a question a person asks about a
+		// real model: how hard it lands, and how long after burnout to blow the charge.
+		statItem('у земли', `${fixed(flight.groundHitVelocityMs, 1)} м/с`),
+		statItem('оптимум задержки', `${fixed(flight.optimumDelayS, 2)} с`));
+
+	// Which motor flew belongs to the answer: the same geometry under another motor is another flight,
+	// and one design carries several mounts and several configurations.
+	const motors = flight.motors ?? [];
+	if (motors.length) {
+		const note = document.createElement('span');
+		note.className = 'dim';
+		note.textContent = 'мотор: ' + motors.map((motor) => `${motor.designation} · ${motor.stage}`).join(', ');
+		flightEl.append(note);
+	}
 
 	// A staging design flies several branches; the numbers above are the parent one — the sustainer —
 	// so say whose flight the person reading them is looking at.
@@ -372,6 +520,355 @@ function renderFlight(answer) {
 		note.textContent = warning;
 		flightEl.append(note);
 	}
+
+	renderConditions(flight);
+	syncUrlConditions(flight);
+	drawTrajectory(flight);
+}
+
+/**
+ * Writes the conditions of the answer into the address bar, so that the page a person is looking at is
+ * described by its own URL and a reload or a sent link restores the same flight. `replaceState`, not
+ * `pushState`: a recalculation is not a navigation, and no one wants to walk back through every
+ * keystroke they made in the condition fields.
+ */
+function syncUrlConditions(flight) {
+	const query = new URLSearchParams(window.location.search);
+	for (const field of urlConditions) {
+		const value = flight.conditions?.[field.api];
+		if (value !== null && value !== undefined) {
+			query.set(field.url, value.toFixed(field.digits));
+		}
+	}
+	const index = (flight.configurations ?? []).findIndex((entry) => entry.key === flight.configuration);
+	if (index >= 0) {
+		query.set('conf', String(index));
+	}
+	window.history.replaceState(null, '',
+		`${window.location.pathname}?${query}${window.location.hash}`);
+}
+
+/** The launch conditions the address bar asks for, in the names the server accepts. */
+function conditionsFromQuery(query) {
+	const changed = {};
+	for (const field of urlConditions) {
+		const value = query.get(field.url);
+		if (value !== null) {
+			changed[field.api] = value;
+		}
+	}
+	return changed;
+}
+
+/**
+ * Writes one parameter into the address bar. `replaceState` for the same reason as the conditions: a
+ * slider move or a recalculation is not a navigation, and nobody wants to walk back through it.
+ */
+function setUrlParam(name, value) {
+	const query = new URLSearchParams(window.location.search);
+	query.set(name, value);
+	window.history.replaceState(null, '', `${window.location.pathname}?${query}${window.location.hash}`);
+}
+
+/**
+ * The launch conditions the page may change, named exactly as the answer names them so that a request
+ * and the numbers it produced are spelled identically.
+ */
+const conditionFields = [
+	{ name: 'windAverageMs', label: 'ветер', unit: 'м/с', step: '0.5', digits: 1 },
+	{ name: 'windDeviationMs', label: 'порывы', unit: 'м/с', step: '0.5', digits: 1 },
+	{ name: 'turbulenceIntensity', label: 'турбулентность', unit: '', step: '0.05', digits: 2 },
+	{ name: 'launchAltitudeM', label: 'высота старта', unit: 'м', step: '50', digits: 0 },
+	{ name: 'launchRodLengthM', label: 'направляющая', unit: 'м', step: '0.1', digits: 2 }
+];
+
+/**
+ * The same conditions under the names the address bar carries. They are deliberately short: on a phone
+ * a full configuration UUID eats the whole field, while {@code ?wind=8&alt=1500&conf=1} is something a
+ * person can read back and send to someone else.
+ */
+const urlConditions = [
+	{ url: 'wind', api: 'windAverageMs', digits: 1 },
+	{ url: 'gust', api: 'windDeviationMs', digits: 1 },
+	{ url: 'turb', api: 'turbulenceIntensity', digits: 2 },
+	{ url: 'alt', api: 'launchAltitudeM', digits: 0 },
+	{ url: 'rod', api: 'launchRodLengthM', digits: 2 }
+];
+
+/** Configuration asked for in the address bar, resolved once the answer says which ones exist. */
+let pendingConfiguration = null;
+
+/** Inputs built once and refilled afterwards, so that redrawing cannot steal focus mid-entry. */
+const conditionInputs = new Map();
+let configurationSelect = null;
+
+function buildConditionControls() {
+	configurationSelect = document.createElement('select');
+	configurationSelect.title = 'лётная конфигурация из тех, что есть в конструкции';
+	configurationSelect.addEventListener('change', () => {
+		applyConditions({ configuration: configurationSelect.value });
+	});
+	const configurationLabel = document.createElement('label');
+	configurationLabel.append('конфигурация', configurationSelect);
+	conditionsEl.append(configurationLabel);
+
+	for (const field of conditionFields) {
+		const input = document.createElement('input');
+		input.type = 'number';
+		input.step = field.step;
+		input.title = field.unit ? `${field.label} в ${field.unit}` : field.label;
+		input.addEventListener('change', () => applyConditions({ [field.name]: input.value }));
+		conditionInputs.set(field.name, input);
+
+		const label = document.createElement('label');
+		label.append(field.unit ? `${field.label}, ${field.unit}` : field.label, input);
+		conditionsEl.append(label);
+	}
+}
+
+/** Fills the condition controls from the flight that was just reported, under those conditions. */
+function renderConditions(flight) {
+	if (!configurationSelect) {
+		buildConditionControls();
+	}
+
+	const conditions = flight.conditions ?? {};
+	for (const field of conditionFields) {
+		const input = conditionInputs.get(field.name);
+		if (document.activeElement === input) {
+			continue;
+		}
+		const value = conditions[field.name];
+		input.value = value === null || value === undefined ? '' : value.toFixed(field.digits);
+	}
+
+	// The configurations belong to the design, so this list changes only when a design is loaded;
+	// rebuilding it on every answer would discard the entry the person is looking at.
+	const options = flight.configurations ?? [];
+	const signature = options.map((option) => option.key).join(',');
+	if (signature !== configurationSelect.dataset.keys) {
+		configurationSelect.textContent = '';
+		for (const option of options) {
+			const entry = document.createElement('option');
+			entry.value = option.key;
+			entry.textContent = option.label;
+			configurationSelect.append(entry);
+		}
+		configurationSelect.dataset.keys = signature;
+	}
+	configurationSelect.value = flight.configuration ?? '';
+	configurationSelect.disabled = options.length === 0;
+
+	// Конфигурация из адресной строки становится понятна только теперь, когда список есть: её номер или
+	// начало ключа превращаются в ключ, и по нему летит второй, уже правильный запрос.
+	if (pendingConfiguration !== null && options.length) {
+		const wanted = pendingConfiguration;
+		pendingConfiguration = null;
+		const chosen = options.find((entry, position) => String(position) === wanted
+			|| entry.key.startsWith(wanted));
+		if (chosen) {
+			applyConditions({ configuration: chosen.key });
+		}
+	}
+}
+
+/**
+ * Changes the launch conditions on the server and flies again. One request does both, so the numbers on
+ * the screen can never be the numbers of a wind other than the one the inputs above them show.
+ */
+async function applyConditions(changed) {
+	const started = performance.now();
+	setStatus('расчёт…');
+	try {
+		const response = await fetch(`/api/simulate?${new URLSearchParams(changed)}`);
+		const text = await response.text();
+		if (!response.ok) {
+			setStatus(text, true);
+			return;
+		}
+		const answer = JSON.parse(text);
+		renderFlight(answer);
+		// Статус называет то, что человек только что changed, иначе пересчёт неотличим от моргания:
+		// апогей от высоты старта сдвигается на десятки метров, а все прочие строки остаются такими же.
+		const [changedName, changedValue] = Object.entries(changed)[0];
+		const changedLabel = changedName === 'configuration' ? 'конфигурация'
+			: conditionFields.find((field) => field.name === changedName)?.label ?? changedName;
+		setStatus(`${changedLabel} ${changedValue} · апогей ${fixed(answer.flight.apogeeM, 1)} м`
+			+ ` · расчёт ${answer.millis} мс · всего ${Math.round(performance.now() - started)} мс`);
+	} catch (error) {
+		setStatus(`ошибка: ${error.message}`, true);
+	}
+}
+
+/**
+ * Short labels for the events the core records, keyed by the core's own names for them. They mark the
+ * bends of the curve, which is what makes a trajectory readable: the top of the climb and the moment the
+ * parachute leaves the tube are the two points a person looks for first.
+ */
+const momentLabels = {
+	LAUNCH: 'пуск',
+	IGNITION: 'зажигание',
+	LIFTOFF: 'отрыв',
+	LAUNCHROD: 'рельс',
+	BURNOUT: 'выгорание',
+	EJECTION_CHARGE: 'порох',
+	STAGE_SEPARATION: 'разделение',
+	APOGEE: 'апогей',
+	RECOVERY_DEVICE_DEPLOYMENT: 'спасатель',
+	GROUND_HIT: 'земля'
+};
+
+/**
+ * Those of the labelled events that also get a name on the plot itself; the rest are only marked and
+ * are listed with their time in the caption line under the plot.
+ */
+const plottedMoments = new Set(['APOGEE', 'RECOVERY_DEVICE_DEPLOYMENT', 'GROUND_HIT']);
+
+/**
+ * Draws the trajectory the server sampled: altitude and total velocity against time, each scaled to its
+ * own maximum, with the events of the flight marked on the same time axis. The two curves answer two
+ * different questions, so they do not share a scale; the caption above names which is which, because a
+ * second axis in this space would be unreadable.
+ */
+function drawTrajectory(flight) {
+	const ratio = window.devicePixelRatio || 1;
+	const width = Math.max(320, trajectoryEl.clientWidth);
+	const height = trajectoryEl.clientHeight || 150;
+	if (trajectoryEl.width !== Math.round(width * ratio) || trajectoryEl.height !== Math.round(height * ratio)) {
+		trajectoryEl.width = Math.round(width * ratio);
+		trajectoryEl.height = Math.round(height * ratio);
+	}
+	const ctx = trajectoryEl.getContext('2d');
+	ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+	ctx.clearRect(0, 0, width, height);
+	ctx.font = '10px ui-monospace, Consolas, monospace';
+
+	const series = flight?.series ?? [];
+	if (series.length < 2) {
+		ctx.fillStyle = '#93a0ac';
+		ctx.fillText('траектории нет', 12, 18);
+		return;
+	}
+
+	const pad = { left: 46, right: 12, top: 14, bottom: 18 };
+	const plotWidth = width - pad.left - pad.right;
+	const plotHeight = height - pad.top - pad.bottom;
+	let timeMax = 0;
+	let altitudeMax = 0;
+	let velocityMax = 0;
+	for (const [time, altitude, velocity] of series) {
+		timeMax = Math.max(timeMax, time);
+		altitudeMax = Math.max(altitudeMax, altitude);
+		velocityMax = Math.max(velocityMax, velocity);
+	}
+	// Другая ветвь летит по своей шкале времени, но по той же шкале высоты: иначе две кривые на одном
+	// графике сравнивали бы уже перерисованное, а не одно и то же.
+	for (const [, branch] of flight.otherBranches ?? []) {
+		for (const [time, altitude] of branch) {
+			timeMax = Math.max(timeMax, time);
+			altitudeMax = Math.max(altitudeMax, altitude);
+		}
+	}
+	timeMax = timeMax || 1;
+	altitudeMax = altitudeMax || 1;
+	velocityMax = velocityMax || 1;
+
+	const xOf = (time) => pad.left + (time / timeMax) * plotWidth;
+	const yOfAltitude = (altitude) => pad.top + plotHeight - (altitude / altitudeMax) * plotHeight;
+	const yOfVelocity = (velocity) => pad.top + plotHeight - (velocity / velocityMax) * plotHeight;
+
+	ctx.strokeStyle = '#3a424b';
+	ctx.beginPath();
+	ctx.moveTo(pad.left, pad.top);
+	ctx.lineTo(pad.left, pad.top + plotHeight);
+	ctx.lineTo(pad.left + plotWidth, pad.top + plotHeight);
+	ctx.stroke();
+
+	ctx.fillStyle = '#93a0ac';
+	ctx.fillText(`${Math.round(altitudeMax)} м`, 6, pad.top + 8);
+	ctx.fillText(`${timeMax.toFixed(1)} с`, width - pad.right - 34, height - 5);
+
+	// The events the core named go under the curves: a marker read as a place on the timeline, not a wall.
+	const marked = (flight.moments ?? []).filter(([type]) => momentLabels[type]);
+	for (const [, time] of marked) {
+		const x = xOf(time);
+		ctx.strokeStyle = '#5a6570';
+		ctx.setLineDash([2, 3]);
+		ctx.beginPath();
+		ctx.moveTo(x, pad.top);
+		ctx.lineTo(x, pad.top + plotHeight);
+		ctx.stroke();
+		ctx.setLineDash([]);
+	}
+
+	ctx.fillStyle = '#93a0ac';
+	// Подписи расставляются по четырём строкам с проверкой наложений: конструктор упаковывает четыре
+	// события в одну десятую секунды, а на шкале минуты это несколько пикселей, где две подписи рядом
+	// Подписи ставятся только у этих событий: на шкале в минуту восемь событий первых четырёх секунд
+	// стоят в нескольких пикселях друг от друга, и восемь подписей превращали левый край в нечитаемую
+	// кашу. Остальные остаются штрихами и перечисляются со своим временем в строке под графиком.
+	const rows = [];
+	for (const [type, time] of marked) {
+		if (!plottedMoments.has(type)) {
+			continue;
+		}
+		const text = momentLabels[type];
+		const textWidth = ctx.measureText(text).width;
+		let x = Math.min(xOf(time) + 3, width - pad.right - textWidth - 2);
+		let row = 0;
+		while (row < 2 && rows[row] !== undefined && x + textWidth > rows[row]) {
+			row++;
+		}
+		if (row >= 2) {
+			continue;
+		}
+		ctx.fillText(text, x, pad.top + 9 + row * 11);
+		rows[row] = x + textWidth + 6;
+	}
+
+	ctx.strokeStyle = '#b6c2cf';
+	ctx.beginPath();
+	series.forEach(([time, altitude], index) => {
+		const x = xOf(time);
+		const y = yOfAltitude(altitude);
+		index === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+	});
+	ctx.stroke();
+
+	ctx.strokeStyle = '#7fb6d8';
+	ctx.setLineDash([4, 3]);
+	ctx.beginPath();
+	series.forEach(([time, , velocity], index) => {
+		const x = xOf(time);
+		const y = yOfVelocity(velocity);
+		index === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+	});
+	ctx.stroke();
+	ctx.setLineDash([]);
+
+	// Отделившаяся ступень: числа про неё молчат, потому что считает другая ветвь, но на timeline её
+	// полезно видеть — янтарным, отличным и по цвету, и по яркости от обеих основных линий.
+	for (const [, branch] of flight.otherBranches ?? []) {
+		ctx.strokeStyle = '#d9a441';
+		ctx.beginPath();
+		branch.forEach(([time, altitude], index) => {
+			const x = xOf(time);
+			const y = yOfAltitude(altitude);
+			index === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+		});
+		ctx.stroke();
+	}
+
+	// Подпись под графиком делает две работы: называет линии и перечисляет события со временем. В тексте
+	// им тесно не бывает, в отличие от нескольких пикселей шкалы, и список читается целиком.
+	const curveNames = [(flight.otherBranches ?? []).length
+		? 'высота основной ветви над стартом сплошной · скорость пунктиром · '
+			+ `${(flight.otherBranches ?? []).map(([name]) => name).join(', ')} — янтарным`
+		: 'высота над стартом сплошной · скорость пунктиром'];
+	if (marked.length) {
+		curveNames.push('события, с: ' + marked.map(([type, time]) => `${momentLabels[type]} ${time.toFixed(1)}`).join(', '));
+	}
+	trajectoryCaptionEl.textContent = curveNames.join(' · ');
 }
 
 function renderControls(dimensions) {
@@ -409,26 +906,47 @@ async function applyParam(name, value) {
 			setStatus(await response.text(), true);
 			return;
 		}
-		report = await response.json();
-		const statsMillis = Math.round(performance.now() - started);
-
-		renderStats(report);
-		renderControls(report.dimensions);
-		const data = await fetchMesh();
-		parts = await fetchTree();
-		applyMesh(data, parts);
-		renderTree(parts);
-		// Last, because the engine costs more than everything above put together and the redrawn model
-		// is worth more to the person moving the slider than the new apogee is.
-		const flight = await fetchFlight();
-		renderFlight(flight);
-		setStatus(`${data.vertexCount} вершин / ${data.indexCount / 3} треугольников · `
-			+ `статика ${statsMillis} мс`
-			+ (flight.millis !== undefined ? ` · полёт ${flight.millis} мс` : '')
-			+ ` · всего ${Math.round(performance.now() - started)} мс`);
+		const answer = await response.json();
+		// В адресную строку попадает тот размер, который сервер подтвердил, а не тот, который просил
+		// ползунок: значение вне диапазона ядро вправе не принять, и ссылка тогда ведёт к настоящему дизайну.
+		const applied = answer.dimensions.find((entry) => entry.name === name);
+		if (applied) {
+			setUrlParam(name, String(applied.value));
+		}
+		await redrawAfterChange(answer, started);
 	} catch (error) {
 		setStatus(`ошибка: ${error.message}`, true);
 	}
+}
+
+/**
+ * Redraws everything a change on the server touches — the numbers, the sliders, the model, the panel of
+ * the selected component and the flight. {@code /api/param} and {@code /api/component} answer with the
+ * same statics, so both come through here. The flight goes last because the engine costs more than all
+ * the rest together, and a redrawn model is worth more to the person at the control than the new apogee.
+ */
+async function redrawAfterChange(answer, started) {
+	report = answer;
+	const statsMillis = Math.round(performance.now() - started);
+
+	renderStats(answer);
+	renderControls(answer.dimensions);
+	const data = await fetchMesh();
+	parts = await fetchTree();
+	applyMesh(data, parts);
+	renderTree(parts);
+	// У panel уже готовые значения в том же ответе; после ползунка их там нет, и панель перечитывается.
+	if (answer.component) {
+		drawParams(answer.component);
+	} else {
+		await renderComponentPanel(selectedId);
+	}
+	const flight = await fetchFlight();
+	renderFlight(flight);
+	setStatus(`${data.vertexCount} вершин / ${data.indexCount / 3} треугольников · `
+		+ `статика ${statsMillis} мс`
+		+ (flight.millis !== undefined ? ` · полёт ${flight.millis} мс` : '')
+		+ ` · всего ${Math.round(performance.now() - started)} мс`);
 }
 
 async function loadModel(path) {
@@ -445,7 +963,22 @@ async function loadModel(path) {
 		report = await fetchReport();
 		renderControls(report.dimensions);
 		renderStats(report);
-		const flight = await fetchFlight();
+		// Открытие дизайна сбрасывает условия на дефолт ядра, поэтому адресная строка — источник истины:
+		// перезагрузка страницы или ссылка на прогон обязаны вернуть именно тот ветер и ту высоту, а не
+		// молча начать считать заново с настройками запуска.
+		// Файл туда же: ссылка без него открывала бы модель по умолчанию и применяла параметры к ней.
+		if (!uploadEl.files[0] && path) {
+			setUrlParam('file', path);
+		}
+		const query = new URLSearchParams(window.location.search);
+		// Какой компонент выбран — тоже в адресе: ссылка обязана вернуть не только те же размеры, но и
+		// открытую панель той же детали. Без него выбирается сама ракета, как это делает настолка.
+		const wanted = query.get('sel');
+		selectedId = parts.some((part) => part.id === wanted) ? wanted : '';
+		applySelection();
+		await renderComponentPanel(selectedId);
+		pendingConfiguration = query.get('conf');
+		const flight = await fetchFlight(conditionsFromQuery(query));
 		renderFlight(flight);
 		setStatus(`${data.vertexCount} вершин / ${data.indexCount / 3} треугольников · ${source} · `
 			+ `${Math.round(performance.now() - started)} мс`);
