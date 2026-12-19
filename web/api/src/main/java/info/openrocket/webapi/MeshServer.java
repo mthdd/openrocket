@@ -829,13 +829,10 @@ public final class MeshServer {
 			return;
 		}
 
-		byte[] content = Files.readAllBytes(file);
-		exchange.getResponseHeaders().set("Content-Type", contentType(file.getFileName().toString()));
-		exchange.getResponseHeaders().set("Cache-Control", "no-store");
-		exchange.sendResponseHeaders(200, content.length);
-		try (OutputStream out = exchange.getResponseBody()) {
-			out.write(content);
-		}
+		// Страница не кэшируется намеренно (no-store), поэтому весь app.js уезжает заново на каждой
+		// перезагрузке — и именно поэтому ему полезен gzip: 137 КБ кода сжимаются вчетверо.
+		sendBody(exchange, 200, Files.readAllBytes(file),
+				contentType(file.getFileName().toString()), true);
 	}
 
 	private void handleText(HttpExchange exchange, String body) throws IOException {
@@ -843,18 +840,27 @@ public final class MeshServer {
 	}
 
 	private static void sendText(HttpExchange exchange, int status, String body) throws IOException {
-		byte[] content = body.getBytes(StandardCharsets.UTF_8);
-		exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
-		exchange.sendResponseHeaders(status, content.length);
-		try (OutputStream out = exchange.getResponseBody()) {
-			out.write(content);
-		}
+		sendBody(exchange, status, body.getBytes(StandardCharsets.UTF_8), "text/plain; charset=utf-8", false);
 	}
 
 	private static void sendJson(HttpExchange exchange, int status, String body) throws IOException {
-		byte[] content = body.getBytes(StandardCharsets.UTF_8);
-		exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
-		exchange.getResponseHeaders().set("Cache-Control", "no-store");
+		sendBody(exchange, status, body.getBytes(StandardCharsets.UTF_8), "application/json; charset=utf-8", true);
+	}
+
+	/**
+	 * Writes a body, packing it first when the client asked for gzip. The browser unpacks it without being
+	 * asked to, and a probe that named no encoding still reads the bytes it was built to read.
+	 */
+	private static void sendBody(HttpExchange exchange, int status, byte[] content, String type, boolean noStore)
+			throws IOException {
+		if (acceptsGzip(exchange.getRequestHeaders().getFirst("Accept-Encoding"))) {
+			content = gzip(content);
+			exchange.getResponseHeaders().set("Content-Encoding", "gzip");
+		}
+		exchange.getResponseHeaders().set("Content-Type", type);
+		if (noStore) {
+			exchange.getResponseHeaders().set("Cache-Control", "no-store");
+		}
 		exchange.sendResponseHeaders(status, content.length);
 		try (OutputStream out = exchange.getResponseBody()) {
 			out.write(content);
