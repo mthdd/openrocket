@@ -1054,6 +1054,13 @@ function renderSimulations(answer) {
 
 	const tools = document.createElement('div');
 	tools.className = 'tools';
+	// «Выполнить все» — та же кнопка, что в настолке: каждая строка летит своими условиями, и сравнить
+	// их можно только когда посчитаны все, а не частично числами из файла.
+	const all = document.createElement('button');
+	all.type = 'button';
+	all.textContent = 'Выполнить все';
+	all.title = 'пересчитывает каждую строку таблицы, чтобы сравнивать их по свежим числам';
+	all.addEventListener('click', runAllSimulations);
 	const duplicate = document.createElement('button');
 	duplicate.type = 'button';
 	duplicate.textContent = 'Ещё одна симуляция';
@@ -1067,7 +1074,7 @@ function renderSimulations(answer) {
 	const note = document.createElement('span');
 	note.className = 'dim';
 	note.textContent = 'строка описывает свой пролёт; числа из файла остаются, пока строку не пересчитать здесь';
-	tools.append(duplicate, drop, note);
+	tools.append(all, duplicate, drop, note);
 
 	simsEl.append(wrap, tools);
 	setUrlParam('sim', String(table.selected ?? 0));
@@ -1083,6 +1090,31 @@ function simNumber(value, unit) {
 		return '—';
 	}
 	return unit === 'с' ? value.toFixed(2) : value.toFixed(1);
+}
+
+/**
+ * Пересчитывает все строки таблицы пролётом, как это делает «Run all» в настолке: ответ тот же, что от
+ * обычного расчёта, поэтому график, адрес и числа выбранной строки приходят из него же, а статус
+ * называет, сколько строк посчитано и сколько это стоило времени.
+ */
+async function runAllSimulations() {
+	const started = performance.now();
+	setStatus('считаю все строки…');
+	try {
+		const response = await fetch('/api/simulate?all=1');
+		const text = await response.text();
+		if (!response.ok) {
+			setStatus(text, true);
+			return;
+		}
+		const answer = JSON.parse(text);
+		renderFlight(answer);
+		setStatus(`посчитано строк ${answer.simulations.rows.length}`
+			+ ` · апогей выбранной ${fixed(answer.flight.apogeeM, 1)} м`
+			+ ` · расчёт ${answer.millis} мс · всего ${Math.round(performance.now() - started)} мс`);
+	} catch (error) {
+		setStatus(`ошибка: ${error.message}`, true);
+	}
 }
 
 /**
@@ -1196,6 +1228,16 @@ const conditionFields = [
 ];
 
 /**
+ * Два условия, которые ядро принимает по этим именам и которые ответ носит всегда, а на странице их
+ * не было: без них строка врёт, что считалась «в ветер», когда считалась вбок, и ни одно число на
+ * экране об этом не говорит.
+ */
+const conditionSwitches = [
+	{ name: 'launchIntoWind', label: 'в ветер', hint: 'пускать носом в ветер; без галки ветер дует вбок' },
+	{ name: 'standardAtmosphere', label: 'стандартная атмосфера', hint: 'плотность воздуха по стандартной атмосфере' }
+];
+
+/**
  * The same conditions under the names the address bar carries. They are deliberately short: on a phone
  * a full configuration UUID eats the whole field, while {@code ?wind=8&alt=1500&conf=1} is something a
  * person can read back and send to someone else.
@@ -1237,6 +1279,18 @@ function buildConditionControls() {
 		label.append(field.unit ? `${field.label}, ${field.unit}` : field.label, input);
 		conditionsEl.append(label);
 	}
+
+	for (const field of conditionSwitches) {
+		const box = document.createElement('input');
+		box.type = 'checkbox';
+		box.title = field.hint;
+		box.addEventListener('change', () => applyConditions({ [field.name]: String(box.checked) }));
+		conditionInputs.set(field.name, box);
+
+		const label = document.createElement('label');
+		label.append(box, field.label);
+		conditionsEl.append(label);
+	}
 }
 
 /** Fills the condition controls from the flight that was just reported, under those conditions. */
@@ -1253,6 +1307,13 @@ function renderConditions(flight) {
 		}
 		const value = conditions[field.name];
 		input.value = value === null || value === undefined ? '' : value.toFixed(field.digits);
+	}
+	for (const field of conditionSwitches) {
+		const box = conditionInputs.get(field.name);
+		if (document.activeElement === box) {
+			continue;
+		}
+		box.checked = conditions[field.name] === true;
 	}
 
 	// The configurations belong to the design, so this list changes only when a design is loaded;
@@ -1306,7 +1367,8 @@ async function applyConditions(changed) {
 		const [changedName, changedValue] = Object.entries(changed)[0];
 		const changedLabel = changedName === 'configuration' ? 'конфигурация'
 			: changedName === 'simulation' ? 'симуляция'
-			: conditionFields.find((field) => field.name === changedName)?.label ?? changedName;
+			: [...conditionFields, ...conditionSwitches].find((field) => field.name === changedName)?.label
+				?? changedName;
 		setStatus(`${changedLabel} ${changedValue} · апогей ${fixed(answer.flight.apogeeM, 1)} м`
 			+ ` · расчёт ${answer.millis} мс · всего ${Math.round(performance.now() - started)} мс`);
 	} catch (error) {

@@ -154,6 +154,21 @@ final class DesignSession {
 		return SimulationReport.of(selectedSimulation());
 	}
 
+	/**
+	 * Flies every simulation the open design carries, the way «Run all» does on the desktop, and reports
+	 * the selected one afterwards: the point of the call is a table in which every row owns its numbers,
+	 * while the page still needs one flight to draw its graph and its readout from.
+	 */
+	synchronized SimulationReport simulateAll() throws SimulationException {
+		Simulation chosen = selectedSimulation();
+		for (Simulation simulation : document.getSimulations()) {
+			if (simulation != chosen) {
+				SimulationReport.of(simulation);
+			}
+		}
+		return SimulationReport.of(chosen);
+	}
+
 	/** The simulations of the open design as the desktop's table shows them. */
 	synchronized String simulationsJson() {
 		return SimulationTable.json(document, selectedSimulation());

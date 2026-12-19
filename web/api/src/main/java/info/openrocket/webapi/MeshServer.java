@@ -480,10 +480,12 @@ public final class MeshServer {
 			if (!session.isOpen()) {
 				session.open(defaultInput);
 			}
-			for (Map.Entry<String, String> parameter : parseQuery(queryParam(exchange)).entrySet()) {
+			Map<String, String> asked = parseQuery(queryParam(exchange));
+			for (Map.Entry<String, String> parameter : asked.entrySet()) {
 				// Идентификатор окна приписывается к каждому запросу, а здесь каждый параметр — условие
-				// пролёта, так что его надо пропустить: пролёт «session» ядро не знает.
-				if ("session".equals(parameter.getKey())) {
+				// пролёта, так что его надо пропустить: пролёт «session» ядро не знает. По той же цене
+				// пропускается «all» — это не условие, а просьба посчитать все строки таблицы.
+				if ("session".equals(parameter.getKey()) || "all".equals(parameter.getKey())) {
 					continue;
 				}
 				if (!session.setCondition(parameter.getKey(), parameter.getValue())) {
@@ -491,7 +493,7 @@ public final class MeshServer {
 					return;
 				}
 			}
-			sendJson(exchange, 200, simulateBody(session));
+			sendJson(exchange, 200, simulateBody(session, "1".equals(asked.get("all"))));
 		} catch (Exception e) {
 			sendText(exchange, 400, "simulate failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
 		}
@@ -538,8 +540,14 @@ public final class MeshServer {
 	/** The flight just flown, together with the list of simulations it belongs to. */
 	private String simulateBody(DesignSession session)
 			throws info.openrocket.core.simulation.exception.SimulationException {
+		return simulateBody(session, false);
+	}
+
+	/** With {@code every} the whole table is calculated first, and the answer reports the selected row. */
+	private String simulateBody(DesignSession session, boolean every)
+			throws info.openrocket.core.simulation.exception.SimulationException {
 		long started = System.nanoTime();
-		SimulationReport flight = session.simulate();
+		SimulationReport flight = every ? session.simulateAll() : session.simulate();
 		long millis = (System.nanoTime() - started) / 1_000_000;
 		return "{\"flight\":" + flight.toJson() + ",\"simulations\":" + session.simulationsJson()
 				+ ",\"millis\":" + millis + "}";

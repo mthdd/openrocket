@@ -608,6 +608,37 @@ class DesignSessionTest {
 	}
 
 	/**
+	 * «Run all» of the desktop: a table in which only the row someone happened to click has numbers does
+	 * not compare, so the call that flies every row has to leave every row holding numbers of its own —
+	 * and the switches of the condition bar have to survive the round trip they are written with.
+	 */
+	@Test
+	void runningEverySimulationFillsTheTableAndTheSwitchesRoundTrip() throws Exception {
+		String path = System.getProperty("openrocket.twoStageFile");
+		Path twoStage = path == null ? null : Path.of(path);
+		Assumptions.assumeTrue(twoStage != null && Files.isReadable(twoStage), "two-stage design not present: " + path);
+
+		DesignSession session = new DesignSession();
+		session.open(twoStage);
+		session.duplicateSimulation();
+		assertTrue(session.simulationsJson().contains("\"hasData\":false"),
+				"the copy has not flown before the call that is supposed to fly it");
+
+		SimulationReport report = session.simulateAll();
+		assertTrue(report.apogeeM() > 0, "the reported flight is a flight: " + report.apogeeM());
+		String listed = session.simulationsJson();
+		assertFalse(listed.contains("\"hasData\":false"), "every row holds numbers after it: " + listed);
+		assertTrue(listed.contains("\"selected\":1"), "and the page stays on the row it asked to report");
+
+		assertTrue(session.setCondition("launchIntoWind", "false"));
+		assertTrue(session.simulate().toJson().contains("\"launchIntoWind\":false"),
+				"a switch the page set is a switch the answer reports back");
+		assertTrue(session.setCondition("standardAtmosphere", "false"));
+		assertFalse(session.simulate().toJson().contains("\"standardAtmosphere\":true"),
+				"and so is the other one: " + session.simulate().toJson());
+	}
+
+	/**
 	 * A motor of the thrust-curve database, picked the way the page picks one: the mount lists what it
 	 * holds and what fits it, a search narrows that, and fitting a different motor moves the mass and the
 	 * flight — which is the whole point of having a motor in the panel rather than the one the file

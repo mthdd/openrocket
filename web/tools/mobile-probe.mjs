@@ -160,6 +160,10 @@ const expression = `(() => {
 			sims: Array.from(document.querySelectorAll('#sims tbody tr')).map((row, index) =>
 				(row.className === 'selected' ? '*' : '') + Array.from(row.children)
 					.map((cell) => cell.textContent).join('|')).join(' ~ '),
+			// Галки условий выбранной строки: по ним видно, читает ли редактор условий то, что задал,
+			// а не рисует ли всегда одно и то же.
+			switches: Array.from(document.querySelectorAll('#conditions input[type="checkbox"]'))
+				.map((box) => (box.checked ? 'вкл' : 'выкл')).join(' '),
 			// Полотно пролёта обязано помещаться в свой контейнер: на узком экране оно вылезало за нижний
 			// край сцены и рисовало модель поверх панели параметров.
 			sceneview: (() => {
@@ -223,7 +227,12 @@ if (edit) {
 			// Подпись панели лежит в span, подпись условия — текстом метки: щуп обязан находить и то, и другое.
 			const captionText = (label.querySelector('span') || label).textContent;
 			if (input && captionText.startsWith(wanted)) {
-				input.value = ${JSON.stringify(value)};
+				// Галка не слушается value: страница читает checked, и щуп обязан поступать так же.
+				if (input.type === 'checkbox') {
+					input.checked = ${JSON.stringify(value)} === 'true' || ${JSON.stringify(value)} === 'on';
+				} else {
+					input.value = ${JSON.stringify(value)};
+				}
 				input.dispatchEvent(new Event('change', { bubbles: true }));
 				return 'правю ' + wanted + ' = ' + ${JSON.stringify(value)};
 			}
@@ -423,6 +432,27 @@ if (step) {
 	await new Promise((done) => setTimeout(done, 12000));
 	const after = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
 	console.log(`после перехода: ${after.undo} | ${after.params} | ${after.flight} | ${after.status}`);
+}
+
+// Семнадцатый аргумент — текст второй кнопки: «Ещё одна симуляция», а следом «Выполнить все» — это две
+// разные строки таблицы, и проверить надо, что после второй числа есть у обеих, а не у выбранной.
+const second = dash(process.argv[17]);
+if (second) {
+	const clicked = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+		const wanted = ${JSON.stringify(second)};
+		for (const button of document.querySelectorAll('#params button, #sims button')) {
+			if (button.textContent === wanted) {
+				button.click();
+				return 'нажал ' + wanted;
+			}
+		}
+		return 'нет кнопки ' + wanted;
+	})()` });
+	console.log(clicked.result.value);
+	// Каждая строка считается своим пролётом, поэтому ждать приходится дольше одного ответа.
+	await new Promise((resolve) => setTimeout(resolve, 14000));
+	const pressed = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
+	console.log(`после: ${pressed.sims} || галки: ${pressed.switches} || ${pressed.status}`);
 }
 
 // A screenshot through the same emulation, because the numbers say nothing about what a person sees.
