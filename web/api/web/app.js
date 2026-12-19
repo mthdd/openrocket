@@ -300,13 +300,13 @@ function applyMesh(data, tree) {
 	// пролёт в 3D и схема опираются на одно и то же знание о модели.
 	axialAxis = size.x >= size.y && size.x >= size.z ? 0 : (size.y >= size.z ? 1 : 2);
 	model.position.copy(center).negate();
+	modelCentre.copy(center);
 	pivot.add(model);
 	lastFigure = data;
 	buildFlightWorld(lastFlight);
 	// Новая сетка — новая модель, и метки центра тяжести с центром давления надо поставить заново:
 	// они дети модели, а модель собрана заново.
 	addCentreMarkers();
-	addChute();
 	applySelection();
 	applyTransform();
 }
@@ -314,32 +314,6 @@ function applyMesh(data, tree) {
 /** Sums one position of every slice of a component: index 1 counts vertices, index 3 counts indices. */
 function totalOf(part, position) {
 	return part.slices.reduce((sum, slice) => sum + slice[position], 0);
-}
-
-/**
- * Купол парашюта над носом модели на время пролёта. Настоящего купола в сетке нет — он не входит в
- * геометрию до раскрытия, — поэтому здесь конус поперечником в полтора поперечника ракеты: это тот же
- * показатель, что и отставание ступени, а не второй расчёт. Раскрывается он ровно с той секунды, какую
- * назвал расчёт в событии раскрытия, и только в пролёте в 3D.
- */
-function addChute() {
-	if (!model || !lastFigure) {
-		return;
-	}
-	const lateral = Math.max(lastFigure.boundsMax[1] - lastFigure.boundsMin[1],
-		lastFigure.boundsMax[2] - lastFigure.boundsMin[2], 0.05);
-	const height = lateral * 0.7;
-	const chute = new THREE.Mesh(new THREE.ConeGeometry(lateral * 0.8, height, 16, 1, true),
-		new THREE.MeshBasicMaterial({ color: 0xffdca8, transparent: true, opacity: 0.45,
-			side: THREE.DoubleSide }));
-	// Вершина конуса смотрит вдоль оси к ракете и встаёт ровно в срез носа; основание — за носом,
-	// куда уносит купол, когда ракета летит носом вниз.
-	chute.quaternion.setFromUnitVectors(AXES[1], AXES[axialAxis]);
-	chute.position.copy(AXES[axialAxis]).multiplyScalar(lastFigure.boundsMin[axialAxis] - height / 2);
-	chute.userData.chute = true;
-	chute.visible = false;
-	model.add(chute);
-	flightChute = chute;
 }
 
 /** Секунда, с которой купол считается раскрытым, или null, если раскрытия в этом пролёте не было. */
@@ -1485,14 +1459,16 @@ function pickFlightTime(event) {
 /** Unit vectors of the three axes: the flight world is built along whichever of them the mesh uses. */
 const AXES = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
 /**
- * Как поставить орбиту и вдоль какой оси считать снос, чтобы пролёт шёл вверх по экрану, а снос —
- * поперёк, для каждой оси, вдоль которой сетка lays the rocket. Ядро строит модель вдоль Z, но сетка
- * приходит повёрнутой, и на этом дизайне самой длинной осью оказалась X — проверять пришлось по факту.
+ * Как поставить орбиту и вдоль какой оси считать снос для каждой из трёх осей, вдоль которых сетка
+ * может лежать ракета. Кадр подобран так, чтобы направление «−ось» смотрело вверх экрана: нос в данных
+ * сетки лежит у нулевой границы оси, а вверх по пролёту — как раз туда, где нос. Проверено матрицей
+ * поворота: при старом `{x: π/2, y: π/2}` модельный +X приходил на экран как «вверх», то есть нос
+ * смотрел вниз, и земля в пролёте оказывалась над ракетой.
  */
 const FLIGHT_FRAMES = [
-	{ x: Math.PI / 2, y: Math.PI / 2, side: 2 },
-	{ x: 0, y: 0, side: 0 },
-	{ x: -Math.PI / 2, y: 0, side: 0 }
+	{ x: Math.PI / 2, y: -Math.PI / 2, side: 2 },
+	{ x: Math.PI, y: 0, side: 0 },
+	{ x: -Math.PI / 2, y: Math.PI, side: 0 }
 ];
 /** Сколько единиц сцены в пролёте занимает вся его высота: из этого считается сжатие высоты. */
 let flightSpan = 0;
@@ -1501,18 +1477,20 @@ let flightUnits = 1;
 /** Путь пролёта целиком и его пролетевшая часть; обе лежат в мире пролёта в одних координатах. */
 let flightTrail = null;
 let flightChute = null;
+let flightCord = null;
 let flightFlown = null;
+/** Центр модели в её собственных координатах: в пролёте модель носит по пути, и её надо ставить по центру. */
+let modelCentre = new THREE.Vector3();
 /** Orbit the page had before the flight view took it over, so that switching off gives it back. */
 let orbitBeforeFlight = null;
 
 /**
- * Собирает мир пролёта: землю, весь путь и пролетевшую его часть. Ракета при этом стоит в начале
- * координат, а мир вокруг неё уезжает и наклоняется, поэтому камера с её орбитой не замечает, что
- * пролёт вообще идёт.
+ * Собирает мир пролёта: землю, рельс, весь путь, пролетевшую его часть и купол с фалом. Мир стоит на
+ * месте, а ракета по нему летает — как это видит человек, который смотрит на запуск с поля.
  *
- * Высота сжата до двадцати длин ракеты: пролёт в 305 м иначе разбросал бы ракету в один пиксель, и
- * пролёт пришлось бы угадывать. Путь и земля остаются в одной шкале друг с другом, так что уводит
- * ракета нос по-прежнему честно, а не потому что её растянули.
+ * Весь пролёт вписан в восемь длин ракеты: при настоящем масштабе 305 м разбросали бы модель в один
+ * пиксель, и пролёт пришлось бы угадывать. Путь и земля остаются в одной шкале друг с другом, так что
+ * наклон пути честный, а не потому что одну ось растянули.
  */
 function buildFlightWorld(flight) {
 	for (const child of [...flightWorld.children]) {
@@ -1539,11 +1517,11 @@ function buildFlightWorld(flight) {
 	const up = AXES[axialAxis].clone().negate();
 	const side = AXES[FLIGHT_FRAMES[axialAxis].side];
 
-	// Сетка земли стоит перпендикулярно оси ракеты, а не перпендикулярно вертикали экрана: ось ракеты
-	// в данных сетки — самая длинная из трёх, и именно её видит человек, вращая модель.
-	const ground = new THREE.GridHelper(flightSpan / 4, 8, 0x7d8894, 0x3a424b);
+	// Сетка земли стоит перпендикулярно вертикали пролёта и поперёк кадра в полпролёта: меньше — пол
+	// читается лоскутом под ракетой, больше — заполняет кадр и путается с путём.
+	const ground = new THREE.GridHelper(flightSpan / 2, 8, 0x7d8894, 0x3a424b);
 	ground.quaternion.setFromUnitVectors(AXES[1], up);
-	// Рельс у старта: один отрезок вдоль оси, чтобы было видно, откуда начался пролёт.
+	// Рельс у старта: один отрезок вдоль вертикали, чтобы было видно, откуда начался пролёт.
 	const rod = new THREE.Line(new THREE.BufferGeometry().setFromPoints(
 		[new THREE.Vector3(), up.clone().multiplyScalar(3 * flightUnits)]),
 	new THREE.LineBasicMaterial({ color: 0x93a0ac }));
@@ -1554,7 +1532,30 @@ function buildFlightWorld(flight) {
 	flightFlown = new THREE.Line(new THREE.BufferGeometry().setFromPoints(path),
 		new THREE.LineBasicMaterial({ color: 0xffc36b }));
 	flightFlown.geometry.setDrawRange(0, 1);
-	flightWorld.add(ground, rod, flightTrail, flightFlown);
+	// Купол с фалом живут в мире пролёта, а не в модели: модель в пролёте наклоняется вместе с путём,
+	// а купол обязан оставаться вертикальным — висящий «куда попало» купол читается как ошибка.
+	// Настоящего купола в сетке нет (до раскрытия это не геометрия), поэтому конус поперечником в
+	// полтора поперечника ракеты — показатель по секунде события, а не второй расчёт.
+	const bounds = lastFigure ?? { boundsMin: [0, 0, 0], boundsMax: [0, 0, 0] };
+	const lateral = Math.max(bounds.boundsMax[1] - bounds.boundsMin[1],
+		bounds.boundsMax[2] - bounds.boundsMin[2], 0.05) * 3;
+	const canopyHeight = lateral * 0.6;
+	flightChute = new THREE.Mesh(new THREE.ConeGeometry(lateral * 0.8, canopyHeight, 16, 1, true),
+		new THREE.MeshBasicMaterial({ color: 0xffdca8, transparent: true, opacity: 0.45,
+			side: THREE.DoubleSide }));
+	flightChute.userData.height = canopyHeight;
+	// Вершина конуса смотрит вниз, к ракете, основание — вверх по вертикали мира.
+	flightChute.quaternion.setFromUnitVectors(AXES[1], up.clone().negate());
+	flightChute.visible = false;
+	flightCord = new THREE.Line(new THREE.BufferGeometry().setFromPoints(
+		[new THREE.Vector3(), new THREE.Vector3()]),
+	new THREE.LineBasicMaterial({ color: 0xffdca8 }));
+	flightCord.visible = false;
+	flightWorld.add(ground, rod, flightTrail, flightFlown, flightChute, flightCord);
+	// Мир стоит на месте и только сдвинут на половину высоты пролёта, чтобы весь пролёт был в кадре, а
+	// не начинался у его верхнего края. Поворота у мира больше нет: наклоняется ракета, а не земля.
+	flightWorld.quaternion.identity();
+	flightWorld.position.copy(up).multiplyScalar(-flightSpan / 2);
 }
 
 /**
@@ -1618,13 +1619,13 @@ function placeStages() {
 }
 
 /**
- * Ставит мир пролёта в момент линейки: земля и путь уезжают так, чтобы ракета осталась в центре, и
- * весь мир наклоняется в сторону, противоположную наклону ракеты. Наклон берётся из тех же точек ряда,
- * что рисуют график, поэтому 3D неспособен показать другой полёт, чем подписи под графиком.
+ * Ставит ракету в момент линейки: она летит по пути, а земля, рельс и путь стоят на своих местах.
+ * Наклон берётся из тех же точек ряда, что рисуют график, поэтому 3D неспособен показать другой полёт,
+ * чем подписи под графиком.
  */
 function placeFlightWorld() {
 	placeStages();
-	if (!flightWorld.visible || !flightFlown || !lastFlight) {
+	if (!flightWorld.visible || !flightFlown || !lastFlight || !model) {
 		return;
 	}
 	const series = lastFlight.series ?? [];
@@ -1639,12 +1640,26 @@ function placeFlightWorld() {
 	// скакал бы на каждом кадре. Отрицательную разность высот как раз надо оставить: это спуск, и
 	// ракета на нём разворачивается носом вниз, а не замирает горизонтально.
 	const gamma = Math.atan2((later[3] ?? 0) - (at[3] ?? 0), (later[1] ?? 0) - (at[1] ?? 0));
-	const tilt = new THREE.Quaternion().setFromAxisAngle(
-		new THREE.Vector3().crossVectors(side, up), -gamma);
+	const direction = side.clone().multiplyScalar(Math.sin(gamma)).addScaledVector(up, Math.cos(gamma));
 	const position = side.clone().multiplyScalar(at[3] * flightUnits)
-		.add(up.clone().multiplyScalar(Math.max(0, at[1]) * flightUnits));
-	flightWorld.quaternion.copy(tilt);
-	flightWorld.position.copy(position).applyQuaternion(tilt).negate();
+		.addScaledVector(up, Math.max(0, at[1]) * flightUnits);
+	// Точка пути — это центр ракеты, а координаты модели считаются от начала сетки, да и прибрана она в
+	// пролёте втрое, поэтому поправка на центр идёт с учётом масштаба. Смещена модель ровно на столько же,
+	// на сколько смещён мир, чтобы ракета лежала на своём пути, а не рядом с ним.
+	model.position.copy(position).add(flightWorld.position)
+		.addScaledVector(modelCentre, -model.scale.x);
+	// Нос разворачивается по направлению пути. На спуске направление почти противоположно вертикали, и
+	// именно поэтому ракета видна летящей носом вниз, а не застывшей как в обычном виде.
+	model.quaternion.setFromUnitVectors(up, direction);
+	// Купол держится за вертикаль мира, а не за ось ракеты: как бы ни наклонилась ракета, купол остаётся
+	// над ней, потому что парашют висит против силы тяжести, а не вдоль корпуса.
+	if (flightChute?.visible) {
+		const base = modelSpan * 1.8;
+		flightChute.position.copy(position).addScaledVector(up, base + flightChute.userData.height / 2);
+		flightCord.geometry.setFromPoints([
+			position.clone().addScaledVector(up, modelSpan),
+			position.clone().addScaledVector(up, base)]);
+	}
 	const flown = series.filter((sample) => sample[0] <= (flightCursor ?? 0)).length;
 	flightFlown.geometry.setDrawRange(0, Math.max(1, flown));
 	flyReadout.dataset.height = Math.max(0, at[1]).toFixed(1);
@@ -1655,7 +1670,13 @@ function placeFlightWorld() {
 function applyFlightView() {
 	const on = fly3dEl?.checked ?? false;
 	flightWorld.visible = on && !!flightFlown;
-	distance = on && flightSpan ? flightSpan * 1.25 : modelDistance;
+	// Камера отстоит ровно настолько, чтобы в кадр влез весь пролёт вместе с куполом над ракетой:
+	// половина видимой высоты на таком расстоянии равна distance·tan(fov/2), поэтому distance считается
+	// от угла зрения, а не подбирается на глаз. На глаз получалось 1.25 и 1.45 ширины пролёта, и в обоих
+	// случаях апогей с куполом стояли впритык к верхнему краю.
+	distance = on && flightSpan
+		? (flightSpan / 2 + modelSpan * 3) / Math.tan(camera.fov * Math.PI / 360)
+		: modelDistance;
 	if (on && !orbitBeforeFlight) {
 		// Ось ракеты в данных сетки не совпадает с вертикалью экрана: без поворота орбиты горизонт уезжал
 		// бы вбок, а ракета легла бы поперёк кадра. Поворот берётся из той же таблицы, из которой берут
@@ -1674,6 +1695,12 @@ function applyFlightView() {
 	// высотой в восемь пикселей человек не увидит и решит, что пролёт не работает.
 	if (model) {
 		model.scale.setScalar(on ? 3 : 1);
+		if (!on) {
+			// В пролёте модель носило по пути и наклоняло; выключенный пролёт обязан вернуть ей покоящуюся
+			// позу, иначе она останется висеть в той точке, где её застал переключатель.
+			model.position.copy(modelCentre).negate();
+			model.quaternion.identity();
+		}
 	}
 	// Числа режима читаются щупом со страницы: по ним видно, что пролёт в 3D действительно сжал высоту
 	// и отодвинул камеру, а не остался обычным видом модели.
