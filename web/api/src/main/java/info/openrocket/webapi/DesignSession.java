@@ -508,6 +508,55 @@ final class DesignSession {
 	}
 
 	/**
+	 * Копирует деталь вместе со всем, что под ней, и ставит копию следом за оригиналом. Буфера обмена здесь
+	 * нет намеренно: в браузере человек размножает деталь в том же дереве, а не переносит её между окнами,
+	 * и копия, которая не появляется рядом, выглядела бы поломкой, а не вырезанием.
+	 *
+	 * @return отчёт о копии, на который страница и переходит
+	 * @throws IllegalArgumentException когда детали нет или это сама ракета
+	 */
+	synchronized String duplicateReportJson(String id) {
+		RocketComponent component = requireComponent(id);
+		RocketComponent parent = component.getParent();
+		if (parent == null) {
+			throw new IllegalArgumentException("the rocket itself cannot be duplicated");
+		}
+		undoPosition("дублировать «" + component.getName() + "»");
+		RocketComponent copy = component.copy();
+		// Следом за оригиналом, а не в конец: человек, дублирующий стабилизатор, хочет править его рядом,
+		// а не искать его в конце списка после того, как дерево переставило ветки местами.
+		parent.addChild(copy, Math.min(parent.getChildPosition(component) + 1, parent.getChildCount()));
+		return componentReportJson(MeshBuffers.treeId(copy));
+	}
+
+	/**
+	 * Переставляет деталь на одну позицию в пределах родителя — то, что в настолке делается перетаскиванием
+	 * в дереве. На телефоне перетаскивание по дереву стоит пальца в слепую, поэтому две кнопки, и на краю
+	 * списка они просто ничего не делают: ошибка тут означала бы, что человек боялся нажать.
+	 *
+	 * @param delta {@code -1} выше, {@code +1} ниже остальных деталей родителя
+	 * @return отчёт о детали; порядок меняет адреса веток, поэтому дерево перечитывается целиком
+	 */
+	synchronized String moveReportJson(String id, int delta) {
+		RocketComponent component = requireComponent(id);
+		RocketComponent parent = component.getParent();
+		if (parent == null) {
+			throw new IllegalArgumentException("the rocket itself cannot be moved");
+		}
+		int position = parent.getChildPosition(component);
+		int target = position + delta;
+		if (target < 0 || target >= parent.getChildCount()) {
+			return componentReportJson(id);
+		}
+		undoPosition("передвинуть «" + component.getName() + "»");
+		parent.removeChild(component);
+		// Индекс считается после снятия: то, что было ниже, подъехало на строку вверх, и вставка по
+		// прежнему числу поставила бы деталь на то же самое место.
+		parent.addChild(component, target);
+		return componentReportJson(MeshBuffers.treeId(component));
+	}
+
+	/**
 	 * Отменяет последнее изменение дизайна — ровно то, что делает панель настолки: ядро помнит и дерево
 	 * компонентов, и симуляции, поэтому отмена возвращает и числа, и строки списка.
 	 *

@@ -477,7 +477,8 @@ class DesignSessionTest {
 	 * Building a design up is what the palette is for, and the rule of which part goes where is not
 	 * this harness's: {@code isCompatible} of the core decides which buttons the desktop lights, so it
 	 * decides which options the page lists, and {@code addChild} refuses what is left over.
-	 */	@Test
+	 */
+	@Test
 	void paletteAddsAndRemovesOnePart() throws Exception {
 		String path = System.getProperty("openrocket.twoStageFile");
 		Path twoStage = path == null ? null : Path.of(path);
@@ -507,6 +508,56 @@ class DesignSessionTest {
 
 		assertEquals(stageId, session.removeComponent(tubeId), "removing leaves the page on the parent");
 		assertEquals(before, rows(session.treeJson()), "and the design is what it was");
+	}
+
+	/**
+	 * Копия детали и её место в ряду: дублирование обязано поставить копию рядом с оригиналом, шаг вверх —
+	 * переставить их местами, а шаг за край ряда — ничего не испортить. Дерево при этом перечитывается
+	 * заново, потому что адреса веток состоят из позиций детей, и перестановка меняет их все.
+	 */
+	@Test
+	void duplicateAndMoveRebuildTheTreeLikeTheDesktop() throws Exception {
+		String path = System.getProperty("openrocket.twoStageFile");
+		Path twoStage = path == null ? null : Path.of(path);
+		Assumptions.assumeTrue(twoStage != null && Files.isReadable(twoStage), "two-stage design not present: " + path);
+
+		DesignSession session = new DesignSession();
+		session.open(twoStage);
+		String stageId = idOf(session.treeJson(), "AxialStage");
+
+		String tubeId = session.addComponent(stageId, "BodyTube");
+		int withTube = rows(session.treeJson());
+		String copyId = reportId(session.duplicateReportJson(tubeId));
+		assertEquals(withTube + 1, rows(session.treeJson()), "a copy adds exactly one component");
+		assertTrue(session.componentJson(copyId).contains("\"type\":\"BodyTube\""),
+				"the copy must be a component of its own, with a panel of its own");
+		assertEquals(positionOf(tubeId) + 1, positionOf(copyId),
+				"the copy must sit right after the part it was made from");
+
+		String moved = reportId(session.moveReportJson(copyId, -1));
+		assertEquals(positionOf(tubeId), positionOf(moved),
+				"one step up must swap the copy with the part that stood before it");
+		assertEquals(withTube + 1, rows(session.treeJson()), "and a step must neither add nor lose a component");
+
+		// За край ряда кнопка не ошибки, а ничего: на телефоне её нажимают не глядя, и сервер не имеет
+		// права превращать такой тычок в отказ.
+		assertEquals(positionOf(moved), positionOf(reportId(session.moveReportJson(moved, -99))),
+				"a step past the top of the row must leave the part where it was");
+		assertEquals(positionOf(moved), positionOf(reportId(session.moveReportJson(moved, 99))),
+				"and the same below the last part of the row");
+	}
+
+	/** Адрес компонента из отчёта о нём: именно на него страница переходит после правки. */
+	private static String reportId(String report) {
+		java.util.regex.Matcher id = java.util.regex.Pattern
+				.compile("\"component\":\\{\"id\":\"([^\"]*)\"").matcher(report);
+		assertTrue(id.find(), "the report must name the component it describes: " + report);
+		return id.group(1);
+	}
+
+	/** Which number a branch holds among the children of its parent — the last piece of its tree id. */
+	private static int positionOf(String id) {
+		return Integer.parseInt(id.substring(id.lastIndexOf('/') + 1));
 	}
 
 	/**

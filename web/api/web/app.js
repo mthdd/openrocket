@@ -590,14 +590,57 @@ async function removeSelected() {
 	}
 }
 
-/** Draws one component's fields as a row of inputs, the shape the conditions row already taught. */
+/**
+ * Копирует выбранную деталь вместе с тем, что внутри неё, и переходит на копию — тот же разговор, что
+ * после добавления: новая деталь ждёт, что её будут править, поэтому выбор должен встать на неё.
+ */
+async function duplicateSelected() {
+	const started = performance.now();
+	try {
+		const response = await fetch(`/api/duplicate?component=${encodeURIComponent(selectedId)}`,
+			{ method: 'POST' });
+		if (!response.ok) {
+			setStatus(await response.text(), true);
+			return;
+		}
+		const answer = await response.json();
+		selectedId = answer.component.id;
+		setUrlParam('sel', selectedId);
+		await redrawAfterChange(answer, started);
+	} catch (error) {
+		setStatus(`ошибка: ${error.message}`, true);
+	}
+}
+
+/**
+ * Переставляет деталь на шаг в списке деталей родителя — то, что в настолке делается перетаскиванием
+ * дерева. Адреса веток при этом меняются, поэтому выбор берётся из ответа сервера, а не остаётся старым.
+ */
+async function moveSelected(delta) {
+	const started = performance.now();
+	try {
+		const response = await fetch(`/api/move?component=${encodeURIComponent(selectedId)}&delta=${delta}`,
+			{ method: 'POST' });
+		if (!response.ok) {
+			setStatus(await response.text(), true);
+			return;
+		}
+		const answer = await response.json();
+		selectedId = answer.component.id;
+		setUrlParam('sel', selectedId);
+		await redrawAfterChange(answer, started);
+	} catch (error) {
+		setStatus(`ошибка: ${error.message}`, true);
+	}
+}
+
+/** Рисует поля одной детали рядом — тот же вид, что строка условий: на телефоне список полей длиннее экрана. */
 function drawParams(component, note) {
 	paramsEl.textContent = '';
 	const head = document.createElement('span');
 	head.className = 'head';
 	head.textContent = component.name;
 	paramsEl.append(head);
-
 	if (!component.fields.length) {
 		const hint = document.createElement('span');
 		hint.className = 'dim';
@@ -662,12 +705,29 @@ function drawParams(component, note) {
 	const tools = document.createElement('span');
 	tools.className = 'tools';
 	if (component.id) {
+		// Кнопки порядка стоят рядом с удалением: человек переставляет деталь в тот же момент, когда
+		// решает, что её не хватает или что она не на месте.
+		const duplicate = document.createElement('button');
+		duplicate.type = 'button';
+		duplicate.textContent = 'Дублировать';
+		duplicate.title = 'копия детали вместе с тем, что внутри неё';
+		duplicate.addEventListener('click', () => duplicateSelected());
+		const up = document.createElement('button');
+		up.type = 'button';
+		up.textContent = '↑';
+		up.title = 'поднять деталь на строку в списке деталей родителя';
+		up.addEventListener('click', () => moveSelected(-1));
+		const down = document.createElement('button');
+		down.type = 'button';
+		down.textContent = '↓';
+		down.title = 'опустить деталь на строку в списке деталей родителя';
+		down.addEventListener('click', () => moveSelected(1));
 		const remove = document.createElement('button');
 		remove.type = 'button';
 		remove.textContent = 'Удалить';
 		remove.title = 'убрать компонент и всё, что внутри него';
 		remove.addEventListener('click', () => removeSelected());
-		tools.append(remove);
+		tools.append(duplicate, up, down, remove);
 	}
 	if (addableTypes.length) {
 		const select = document.createElement('select');

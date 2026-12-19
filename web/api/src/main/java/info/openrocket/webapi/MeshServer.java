@@ -71,6 +71,8 @@ public final class MeshServer {
 		http.createContext("/api/component", exchange -> server.handleComponent(exchange, defaultInput));
 		http.createContext("/api/add", exchange -> server.handleAdd(exchange, defaultInput));
 		http.createContext("/api/remove", exchange -> server.handleRemove(exchange, defaultInput));
+		http.createContext("/api/duplicate", exchange -> server.handleDuplicate(exchange, defaultInput));
+		http.createContext("/api/move", exchange -> server.handleMove(exchange, defaultInput));
 		http.createContext("/api/motor", exchange -> server.handleMotor(exchange, defaultInput));
 		http.createContext("/api/undo", exchange -> server.handleUndoRedo(exchange, defaultInput, true));
 		http.createContext("/api/redo", exchange -> server.handleUndoRedo(exchange, defaultInput, false));
@@ -335,6 +337,60 @@ public final class MeshServer {
 			sendJson(exchange, 200, session.componentReportJson(session.removeComponent(id)));
 		} catch (Exception e) {
 			sendText(exchange, 400, "remove failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+		}
+	}
+
+	/**
+	 * Копирует деталь со всем, что под ней, и отвечает о копии: страница переходит на неё, как переходит
+	 * после добавления.
+	 */
+	private void handleDuplicate(HttpExchange exchange, Path defaultInput) throws IOException {
+		Map<String, String> query = parseQuery(queryParam(exchange));
+		DesignSession session = sessionFor(query);
+		String id = query.get("component");
+		if (id == null) {
+			sendText(exchange, 400, "component is required");
+			return;
+		}
+
+		try {
+			if (!session.isOpen()) {
+				session.open(defaultInput);
+			}
+			sendJson(exchange, 200, session.duplicateReportJson(id));
+		} catch (Exception e) {
+			sendText(exchange, 400, "duplicate failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+		}
+	}
+
+	/**
+	 * Переставляет деталь внутри родителя на {@code delta} позиций — по одному шагу, как это делают кнопки
+	 * «выше» и «ниже». За край списка деталь не уходит: на краю шаг ничего не меняет, и это ответ, а не
+	 * ошибка, иначе человек на телефоне боялся бы нажать.
+	 */
+	private void handleMove(HttpExchange exchange, Path defaultInput) throws IOException {
+		Map<String, String> query = parseQuery(queryParam(exchange));
+		DesignSession session = sessionFor(query);
+		String id = query.get("component");
+		if (id == null) {
+			sendText(exchange, 400, "component is required");
+			return;
+		}
+		int delta;
+		try {
+			delta = Integer.parseInt(query.getOrDefault("delta", "-1"));
+		} catch (NumberFormatException e) {
+			sendText(exchange, 400, "delta is not a number: " + query.get("delta"));
+			return;
+		}
+
+		try {
+			if (!session.isOpen()) {
+				session.open(defaultInput);
+			}
+			sendJson(exchange, 200, session.moveReportJson(id, delta));
+		} catch (Exception e) {
+			sendText(exchange, 400, "move failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
 		}
 	}
 
