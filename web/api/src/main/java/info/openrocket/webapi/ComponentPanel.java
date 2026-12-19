@@ -1,16 +1,25 @@
 package info.openrocket.webapi;
 
+import info.openrocket.core.database.Databases;
+import info.openrocket.core.material.Material;
+import info.openrocket.core.material.MaterialGroup;
 import info.openrocket.core.rocketcomponent.BodyTube;
 import info.openrocket.core.rocketcomponent.EllipticalFinSet;
+import info.openrocket.core.rocketcomponent.ExternalComponent;
 import info.openrocket.core.rocketcomponent.FinSet;
 import info.openrocket.core.rocketcomponent.LaunchLug;
 import info.openrocket.core.rocketcomponent.MassComponent;
 import info.openrocket.core.rocketcomponent.NoseCone;
 import info.openrocket.core.rocketcomponent.Parachute;
+import info.openrocket.core.rocketcomponent.RecoveryDevice;
 import info.openrocket.core.rocketcomponent.RocketComponent;
+import info.openrocket.core.rocketcomponent.ShockCord;
+import info.openrocket.core.rocketcomponent.StructuralComponent;
 import info.openrocket.core.rocketcomponent.Transition;
 import info.openrocket.core.rocketcomponent.TrapezoidFinSet;
+import info.openrocket.core.rocketcomponent.position.AxialMethod;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,6 +45,9 @@ final class ComponentPanel {
 	/** Millimetres in a metre, and degrees in a radian. */
 	private static final double MM = 1000.0;
 	private static final double DEG = 180.0 / Math.PI;
+
+	/** Значение строки «своего» материала в списке: номера материалов числовые, этот не спутается с ними. */
+	private static final String CUSTOM_MATERIAL = "custom";
 
 	private final RocketComponent component;
 	private final List<String> rows = new ArrayList<>();
@@ -103,16 +115,168 @@ final class ComponentPanel {
 	private void common() {
 		text("name", "Имя", component.getName(), component::setName);
 		if (component.getParent() != null && component.getAxialMethod() != null) {
+			// Откуда ядро считает смещение: от вершины ракеты, от конца компонента, от его центра. Список и
+			// подписи — слова ядра: у перечисления toString возвращает переведённое название, то самое, что
+			// человек видит в настолке. Берутся все значения, а не AxialMethod.axialOffsetMethods из
+			// настолочного PlacementPanel: у AFTER там нет места в выпадающем списке, хотя это значение по
+			// умолчанию каждой детали, и панель показала бы число, которого нет в её собственных вариантах.
+			choice("axialMethod", "Считать от", component.getAxialMethod(), AxialMethod.values(),
+					value -> component.setAxialMethod((AxialMethod) value));
 			// Bounded by the parent rather than by the current value: a person moving a fin set along a
 			// tube wants to reach either end of it in one drag of the field's spinner.
 			double reach = Math.max(component.getParent().getLength(), 0.05);
 			number("axialOffset", "Смещение вдоль оси", "мм", MM, component.getAxialOffset(), -reach, reach,
 					component::setAxialOffset);
 		}
+		materialFields();
 		if (!(component instanceof MassComponent)) {
 			// The number the last mass calculation left on the component, which is why the caller asks for
 			// the statics before this panel: a fresh calculation is what makes it current.
 			stat("mass", "Масса", "г", component.getMass() * 1000);
+		}
+	}
+
+	/**
+	 * Материал детали тем же списком, что показывает таблица настолки: база материалов поднимается ядром
+	 * и здесь, поэтому веб-панель выбирает материал, а не только группу. Тип берётся из детали, как в её
+	 * MaterialPanel, а не из сохранённого материала: корпус ядро считает объёмным, купол парашюта
+	 * листовым, шнур нитевым, и сеттер каждого отказывается от материала чужого типа.
+	 *
+	 * <p>Правка собирает материал из прежнего и меняет ровно одно поле. Модифуль сдвига и признак
+	 * «материал описан в самом документе» при этом сохраняются: теряясь молча, они портят уже расчёт, а не
+	 * только подпись в панели.</p>
+	 */
+	private void materialFields() {
+		Material current = materialOf(component);
+		Material.Type type = materialType(component);
+		if (current == null || type == null) {
+			return;
+		}
+		// Порядок обхода базы устойчив: Database держит элементы в естественном порядке, так что номер
+		// материала остаётся тем же между запросами панели.
+		List<Material> presets = new ArrayList<>(Databases.getDatabase(type));
+		List<String[]> options = new ArrayList<>();
+		String chosen = null;
+		for (int index = 0; index < presets.size(); index++) {
+			Material preset = presets.get(index);
+			if (sameMaterial(preset, current)) {
+				chosen = String.valueOf(index);
+			}
+			options.add(new String[]{String.valueOf(index), materialLabel(preset, type)});
+		}
+		if (chosen == null) {
+			// Материал пришёл из самого документа либо правил руки: в базе его нет, и без этой строки
+			// панель показала бы первый материал вместо настоящего значения.
+			options.add(new String[]{CUSTOM_MATERIAL, materialLabel(current, type) + " (своя)"});
+			chosen = CUSTOM_MATERIAL;
+		}
+		pick("material", "Материал", String.valueOf(chosen), options, text -> {
+			if (CUSTOM_MATERIAL.equals(text)) {
+				return;
+			}
+			try {
+				putMaterial(component, presets.get(Integer.parseInt(text)));
+			} catch (NumberFormatException | IndexOutOfBoundsException e) {
+				throw new IllegalArgumentException("material has no value: " + text);
+			}
+		});
+		double density = current.getDensity();
+		number("density", "Плотность", densityUnit(type), 1, density, 0, densityCeiling(type),
+				value -> putMaterial(component, rebuilt(current, value, current.getGroup(), true)));
+	}
+
+	/**
+	 * Тип материала по детали — тот же порядок, что в настройках компонентов настолки: шнур нитевой,
+	 * купол листового материала, всё остальное объёмное.
+	 *
+	 * @return {@code null} у детали, у которой материала нет вовсе
+	 */
+	private static Material.Type materialType(RocketComponent component) {
+		if (component instanceof ShockCord) {
+			return Material.Type.LINE;
+		}
+		if (component instanceof RecoveryDevice) {
+			return Material.Type.SURFACE;
+		}
+		if (component instanceof StructuralComponent || component instanceof ExternalComponent) {
+			return Material.Type.BULK;
+		}
+		return null;
+	}
+
+	/** Новый материал с прежними остальными полями и одной правкой. */
+	private static Material rebuilt(Material current, double density, MaterialGroup group, boolean userDefined) {
+		return Material.newMaterial(current.getType(), current.getName(), density,
+				current.getInPlaneShearModulus(), group, userDefined, current.isDocumentMaterial());
+	}
+
+	/** Материал опознан по имени и плотности: группа в сравнение не идёт, её выбранная строка меняет сама. */
+	private static boolean sameMaterial(Material candidate, Material current) {
+		return candidate.getName().equals(current.getName())
+				&& Double.compare(candidate.getDensity(), current.getDensity()) == 0;
+	}
+
+	/** Подпись материала: название словами ядра и плотность рядом, чтобы два похожих не спутать. */
+	private static String materialLabel(Material material, Material.Type type) {
+		return material.getName() + " · " + trimmed(material.getDensity()) + " " + densityUnit(type);
+	}
+
+	/** Плотность без хвостовых нулей: 300, а не 300.000 — подпись списка читают глазами. */
+	private static String trimmed(double value) {
+		return BigDecimal.valueOf(value).stripTrailingZeros().toPlainString();
+	}
+
+	/**
+	 * Единица плотности: у объёмного материала кг/м³, у листового кг/м², у нитевого кг/м. Ядро различает их
+	 * типом материала, и подпись поля обязана совпадать с числом, которое в нём лежит.
+	 */
+	private static String densityUnit(Material.Type type) {
+		return switch (type) {
+			case BULK, CUSTOM -> "кг/м³";
+			case SURFACE -> "кг/м²";
+			case LINE -> "кг/м";
+		};
+	}
+
+	/**
+	 * Верхняя граница поля плотности. Порядок величины у объёмных, поверхностных и нитевых материалов
+	 * разный в тысячи раз, поэтому и потолок свой: общий отрезал бы плотность самого плотного металла, а
+	 * density·10 для бальсы не дал бы выбрать титан.
+	 */
+	private static double densityCeiling(Material.Type type) {
+		return switch (type) {
+			case BULK, CUSTOM -> 30000;
+			case SURFACE -> 10;
+			case LINE -> 1;
+		};
+	}
+
+	/** У компонента свой способ хранить материал: у конструктивных он final, у остальных обычный. */
+	private static Material materialOf(RocketComponent component) {
+		if (component instanceof StructuralComponent solid) {
+			return solid.getMaterial();
+		}
+		if (component instanceof RecoveryDevice device) {
+			return device.getMaterial();
+		}
+		if (component instanceof ExternalComponent external) {
+			return external.getMaterial();
+		}
+		if (component instanceof ShockCord cord) {
+			return cord.getMaterial();
+		}
+		return null;
+	}
+
+	private static void putMaterial(RocketComponent component, Material material) {
+		if (component instanceof StructuralComponent solid) {
+			solid.setMaterial(material);
+		} else if (component instanceof RecoveryDevice device) {
+			device.setMaterial(material);
+		} else if (component instanceof ExternalComponent external) {
+			external.setMaterial(material);
+		} else if (component instanceof ShockCord cord) {
+			cord.setMaterial(material);
 		}
 	}
 
@@ -224,6 +388,21 @@ final class ComponentPanel {
 		rows.add(fieldStart(name, label, "choice") + ",\"value\":" + Json.string(current.name())
 				+ ",\"options\":[" + String.join(",", pairs) + "]}");
 		setters.put(name, text -> setter.accept(byName(options, name, text)));
+	}
+
+	/**
+	 * To же поле со списком, но значения приходят не из перечисления, а из таблицы ядра: материал —
+	 * объект, а не константа. Пары «значение, подпись» собирает вызывающий, подписи остаются словами ядра.
+	 */
+	private void pick(String name, String label, String current, List<String[]> options,
+			Consumer<String> setter) {
+		List<String> pairs = new ArrayList<>();
+		for (String[] option : options) {
+			pairs.add("[" + Json.string(option[0]) + "," + Json.string(option[1]) + "]");
+		}
+		rows.add(fieldStart(name, label, "choice") + ",\"value\":" + Json.string(current)
+				+ ",\"options\":[" + String.join(",", pairs) + "]}");
+		setters.put(name, setter);
 	}
 
 	private static String fieldStart(String name, String label, String kind) {

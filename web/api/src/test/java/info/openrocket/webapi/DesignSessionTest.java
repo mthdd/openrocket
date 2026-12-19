@@ -384,11 +384,100 @@ class DesignSessionTest {
 	}
 
 	/**
+	 * Материал и способ позиции — те два поля, на которые в панели чаще всего натыкаются и которых в ней
+	 * не было. Список материалов не переписан здесь, а пришёл из базы ядра, и проверка считает его строки
+	 * так, чтобы выбранное значение обязательно стояло среди предложенных: иначе страница показала бы
+	 * первую строку вместо материала, который в детали сейчас лежит.
+	 */
+	@Test
+	void panelOffersTheCoreMaterialListAndThePositionMethod() throws Exception {
+		DesignSession session = new DesignSession();
+		session.open(sample);
+
+		java.util.regex.Matcher row = java.util.regex.Pattern
+				.compile("\\{\"id\":\"([^\"]*)\",\"name\":\"[^\"]*\",\"type\":\"BodyTube\"")
+				.matcher(session.treeJson());
+		assertTrue(row.find(), "the sample design must have a body tube in its tree");
+		String tubeId = row.group(1);
+
+		String panel = session.componentJson(tubeId);
+		assertTrue(panel.contains("\"name\":\"axialMethod\""),
+				"the panel must offer the method the position is counted from: " + panel);
+		assertTrue(panel.contains("\"name\":\"material\""), "and the material of the component");
+		assertTrue(panel.contains("\"name\":\"density\""), "and its density");
+
+		java.util.regex.Matcher list = java.util.regex.Pattern
+				.compile("\"name\":\"material\".*?\"value\":\"([^\"]*)\",\"options\":\\[(.*?)\\]\\}")
+				.matcher(panel);
+		assertTrue(list.find(), "the material field must carry its list of options");
+		String choices = list.group(2);
+		int rows = choices.isEmpty() ? 0 : choices.split("\\],\\[").length;
+		// Десятки строк — не украшение, а доказательство, что список пришёл из базы ядра: групп всего
+		// тринадцать, и панель из групп никогда не набрала бы столько.
+		assertTrue(rows > 20, "the material list must be the database of the core, not a guess: " + rows);
+		assertTrue(choices.contains("[\"" + list.group(1) + "\","),
+				"the material a component holds must be one of the options offered: " + list.group(1));
+		// У объёмного материала плотность в кг/м³, и подпись поля обязана это говорить: у нитевого она
+		// другая, и перепутать их значит прочитать 0.0018 как триста.
+		assertTrue(panel.contains("\"unit\":\"кг/м³\""), "a bulk material must be priced in kg per cubic metre");
+		assertTrue(choices.contains("8600"), "the core lists brass, so the web panel must too");
+
+		java.util.regex.Matcher brass = java.util.regex.Pattern
+				.compile("\\[\"(\\d+)\",\"[^\"]*8600[^\"]*\"\\]").matcher(choices);
+		assertTrue(brass.find(), "the brass option must carry the number the page sends back: " + choices);
+		session.stats();
+		double before = statGrams(session.componentJson(tubeId));
+		assertTrue(session.setComponentField(tubeId, "material", brass.group(1)),
+				"the option number must name a material the panel listed");
+		session.stats();
+		double after = statGrams(session.componentJson(tubeId));
+		assertTrue(after > before * 2,
+				"a metal replacing a plastic must weigh more, which is the proof it reached the core: "
+						+ before + " -> " + after);
+
+		// Способ позиции ядро хранит перечислением, и сам по себе он деталь не двигает: при смене способа
+		// ядро переписывает смещение так, чтобы место осталось прежнее. Поэтому панель обязана показать
+		// новое число смещения при прежнем центре тяжести — это и есть доказательство, что поле живое.
+		assertTrue(session.setComponentField(tubeId, "axialMethod", "TOP"), "a method the core knows must be accepted");
+		assertTrue(session.componentJson(tubeId).matches("(?s).*\"name\":\"axialMethod\".*\"value\":\"TOP\".*"),
+				"the panel must report the method it kept");
+		double offsetFromTop = numberField(session.componentJson(tubeId), "axialOffset");
+		double cgBefore = cgOf(session.stats().toJson());
+		assertTrue(session.setComponentField(tubeId, "axialMethod", "BOTTOM"));
+		double offsetFromBottom = numberField(session.componentJson(tubeId), "axialOffset");
+		assertTrue(Math.abs(offsetFromTop - offsetFromBottom) > 1e-6,
+				"the offset must be re-counted from the new reference: " + offsetFromTop + " -> " + offsetFromBottom);
+		assertTrue(Math.abs(cgBefore - cgOf(session.stats().toJson())) < 1e-9,
+				"and the part must stay where it was, which is how the core keeps a method change harmless");
+		assertThrows(IllegalArgumentException.class, () -> session.setComponentField(tubeId, "material", "seven"),
+				"a material the panel never listed must be refused, not guessed");
+	}
+
+	/** Число поля панели в той единице, в которой панель его напечатала. */
+	private static double numberField(String panel, String name) {
+		java.util.regex.Matcher value = java.util.regex.Pattern
+				.compile("\"name\":\"" + name + "\".*?\"value\":([0-9.eE+-]+)").matcher(panel);
+		assertTrue(value.find(), "the panel must report the field it kept: " + name + " in " + panel);
+		return Double.parseDouble(value.group(1));
+	}
+
+	/** Масса детали из её панели: то, что оставил последний расчёт, поэтому перед чтением просят статику. */
+	private static double statGrams(String panel) {
+		return numberField(panel, "mass");
+	}
+
+	/** Центр тяжести из статики: туда, куда съезжает деталь, когда её двигаешь вдоль оси. */
+	private static double cgOf(String statsJson) {
+		java.util.regex.Matcher cg = java.util.regex.Pattern.compile("\"cgX\":([0-9.eE+-]+)").matcher(statsJson);
+		assertTrue(cg.find(), "the statics must report the centre of gravity: " + statsJson);
+		return Double.parseDouble(cg.group(1));
+	}
+
+	/**
 	 * Building a design up is what the palette is for, and the rule of which part goes where is not
 	 * this harness's: {@code isCompatible} of the core decides which buttons the desktop lights, so it
 	 * decides which options the page lists, and {@code addChild} refuses what is left over.
-	 */
-	@Test
+	 */	@Test
 	void paletteAddsAndRemovesOnePart() throws Exception {
 		String path = System.getProperty("openrocket.twoStageFile");
 		Path twoStage = path == null ? null : Path.of(path);
