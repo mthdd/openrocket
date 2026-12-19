@@ -833,6 +833,23 @@ class DesignSessionTest {
 	}
 
 	@Test
+	void aWindowThatStaysQuietLosesItsDesignToTheTimer() {
+		long[] now = {0L};
+		MeshServer.Sessions windows = new MeshServer.Sessions(60_000L, () -> now[0]);
+		DesignSession first = windows.get("A");
+		windows.get("B");
+
+		now[0] = 45_000L;
+		windows.get("B");
+		now[0] = 105_000L;
+		assertEquals(1, windows.expireIdle(), "the timer gives up exactly the window that went quiet");
+		assertEquals(1, windows.size(), "the window that asked recently keeps its design");
+		assertNotSame(first, windows.get("A"),
+				"the quiet window opens the file again as a fresh design, like a second time through the door");
+		assertEquals(0, windows.expireIdle(), "an alive window has nothing left to forget");
+	}
+
+	@Test
 	void assignedMotorIsStillThereWhenReadAgain() throws Exception {
 		DesignSession session = new DesignSession();
 		session.open(sample);

@@ -19,6 +19,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import java.util.stream.Stream;
 
 /**
@@ -88,6 +91,22 @@ public final class MeshServer {
 		http.start();
 
 		System.out.println("listening: http://127.0.0.1:" + port + "/");
+
+		// Закрытая вкладка не обязана сообщать серверу, что её закрыли, — поэтому дизайны отдаёт
+		// таймер: раз в минуту смотрим, кто молчал дольше лимита, и забываем таких.
+		ScheduledExecutorService janitor = Executors.newSingleThreadScheduledExecutor(runnable -> {
+			Thread watcher = new Thread(runnable, "web-api-sessions");
+			watcher.setDaemon(true);
+			return watcher;
+		});
+		janitor.scheduleWithFixedDelay(() -> {
+			int givenUp = server.sessions.expireIdle();
+			if (givenUp > 0) {
+				System.out.println("sessions idle: +" + givenUp + " ушло, осталось "
+						+ server.sessions.size());
+			}
+		}, 1, 1, TimeUnit.MINUTES);
+
 		Thread.currentThread().join();
 	}
 
@@ -110,21 +129,60 @@ public final class MeshServer {
 
 		static final int MAX_SESSIONS = 8;
 
+		/** Сколько минут окно может молчать, прежде чем сервер отдаст его дизайн другому. */
+		static final long MAX_IDLE_MINUTES = 30;
+
 		/** Порядок доступа, чтобы вытеснять ту, что молчала дольше всех, а не ту, что старше. */
-		private final Map<String, DesignSession> opened = new LinkedHashMap<>(4, 0.75f, true);
+		private final Map<String, Held> opened = new LinkedHashMap<>(4, 0.75f, true);
+		private final long idleMillis;
+		private final LongSupplier clock;
+
+		Sessions() {
+			this(MAX_IDLE_MINUTES * 60_000L, System::currentTimeMillis);
+		}
+
+		Sessions(long idleMillis, LongSupplier clock) {
+			this.idleMillis = idleMillis;
+			this.clock = clock;
+		}
+
+		/** Дизайн окна и момент, когда сервер видел про него последний запрос. */
+		private static final class Held {
+			private final DesignSession session = new DesignSession();
+			private long lastSeen;
+
+			private Held(long now) {
+				this.lastSeen = now;
+			}
+		}
 
 		DesignSession get(String key) {
 			synchronized (opened) {
-				DesignSession session = opened.get(key);
-				if (session != null) {
-					return session;
+				long now = clock.getAsLong();
+				Held held = opened.get(key);
+				if (held != null) {
+					held.lastSeen = now;
+					return held.session;
 				}
-				session = new DesignSession();
-				opened.put(key, session);
+				held = new Held(now);
+				opened.put(key, held);
 				while (opened.size() > MAX_SESSIONS) {
 					opened.remove(opened.keySet().iterator().next());
 				}
-				return session;
+				return held.session;
+			}
+		}
+
+		/**
+		 * Забывает дизайны окон, которые молчали дольше лимита: закрытая вкладка не должна держать
+		 * дерево с сеткой и симуляциями до перезапуска сервера. Возвращает, сколько ушло.
+		 */
+		int expireIdle() {
+			synchronized (opened) {
+				long now = clock.getAsLong();
+				int before = opened.size();
+				opened.entrySet().removeIf(entry -> now - entry.getValue().lastSeen > idleMillis);
+				return before - opened.size();
 			}
 		}
 
@@ -138,8 +196,8 @@ public final class MeshServer {
 			}
 			synchronized (opened) {
 				int count = 0;
-				for (DesignSession other : opened.values()) {
-					if (other != mine && file.equals(other.source())) {
+				for (Held held : opened.values()) {
+					if (held.session != mine && file.equals(held.session.source())) {
 						count++;
 					}
 				}
