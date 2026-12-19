@@ -458,18 +458,33 @@ public final class MeshServer {
 	 * правки (панель, детали, размеры, статика и состояние самих кнопок), потому что отмена меняет ровно
 	 * то же, что правка. Выбранный компонент в адресе необязателен: отмена может его стереть, и тогда
 	 * отчёт отдаётся о самой ракете.
+	 *
+	 * <p>Число {@code to} превращает шаг в переход: сервер сам доводит историю до выбранной строки списка
+	 * и отвечает один раз, а не по ответу на каждый шаг. Направление по числу и обратный путь одинаковы,
+	 * поэтому адрес перехода остаётся `/api/undo`.</p>
 	 */
 	private void handleUndoRedo(HttpExchange exchange, Path defaultInput, boolean undo) throws IOException {
 		Map<String, String> query = parseQuery(queryParam(exchange));
 		DesignSession session = sessionFor(query);
 		String id = query.getOrDefault("component", "");
 		String what = undo ? "undo" : "redo";
+		String jump = query.get("to");
+		int target = 0;
+		if (jump != null) {
+			try {
+				target = Integer.parseInt(jump);
+			} catch (NumberFormatException e) {
+				sendText(exchange, 400, "to is not a step number: " + jump);
+				return;
+			}
+		}
 
 		try {
 			if (!session.isOpen()) {
 				session.open(defaultInput);
 			}
-			String body = undo ? session.undo(id) : session.redo(id);
+			String body = jump == null ? (undo ? session.undo(id) : session.redo(id))
+					: session.jumpToHistory(id, target);
 			if (body == null) {
 				sendText(exchange, 409, "nothing to " + what);
 				return;

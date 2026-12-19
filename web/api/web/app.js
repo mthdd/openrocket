@@ -2542,30 +2542,28 @@ function setUndoState(state) {
 }
 
 /**
- * Переход к выбранному шагу истории. Ядро умеет ходить только по одному шагу, поэтому страница жмёт их
- * подряд, пока курсор не встанет туда, что выбрал человек, и останавливается по числу из ответа сервера,
- * а не по своему счёту: отмена может схлопнуться, и тогда шагов оказалось бы меньше, чем казалось.
+ * Переход к выбранному шагу истории. Ядро умеет ходить только по одному состоянию, но шаганием занимается
+ * сервер: страница отдаёт ему строку списка одним запросом и получает один ответ, а проверяет по числу из
+ * ответа сервера, а не по своему счёту — отмена может схлопнуться, и тогда шагов окажется меньше, чем
+ * казалось выбранной строке.
  */
 async function jumpToStep(target) {
-	for (let guard = 0; guard < 80 && undoPosition !== target; guard++) {
-		const forward = undoPosition < target;
-		await undoRedo(forward ? '/api/redo' : '/api/undo', forward ? 'вернуто' : 'отменено');
-	}
+	await undoRedo('/api/undo', `переход к шагу ${target + 1}`, target);
 	if (undoPosition !== target) {
 		setStatus(`история не дошла до шага ${target + 1}`, true);
 	}
 }
 
 /**
- * Один шаг назад или вперёд. Ответ — тот же отчёт, что после правки, поэтому и перерисовка общая. Если
- * сервер говорит, что шагать некуда, это не ошибка: кнопка лишь успела быть нажатой, пока состояние
- * не дошло до страницы.
+ * Один шаг назад или вперёд, либо переход к строке списка, если передан номер {@to}. Ответ — тот же отчёт,
+ * что после правки, поэтому и перерисовка общая. Если сервер говорит, что шагать некуда, это не ошибка:
+ * кнопка лишь успела быть нажатой, пока состояние не дошло до страницы.
  */
-async function undoRedo(path, caption) {
+async function undoRedo(path, caption, to) {
 	const started = performance.now();
 	try {
-		const response = await fetch(`${path}?component=${encodeURIComponent(selectedId ?? '')}`,
-			{ method: 'POST' });
+		const response = await fetch(`${path}?component=${encodeURIComponent(selectedId ?? '')}`
+			+ (to === undefined ? '' : `&to=${to}`), { method: 'POST' });
 		if (response.status === 409) {
 			setUndoState(null);
 			setStatus(await response.text());

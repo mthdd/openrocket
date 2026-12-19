@@ -797,6 +797,41 @@ class DesignSessionTest {
 		assertFalse(historySteps(undone).get(0).endsWith(",true]"), "the step still in the design does not: " + undone);
 	}
 
+	/**
+	 * Jumping the history list to a row the page picked. The core walks one saved state at a time, so the
+	 * server does the walking and answers once; the design afterwards must be the design of that row to
+	 * the digit, because a jump that landed <em>near</em> the chosen step would be a silently rewritten
+	 * design.
+	 */
+	@Test
+	void jumpingTheHistoryListLandsOnTheDesignOfThatRow() throws Exception {
+		String path = System.getProperty("openrocket.twoStageFile");
+		Path twoStage = path == null ? null : Path.of(path);
+		Assumptions.assumeTrue(twoStage != null && Files.isReadable(twoStage), "two-stage design not present: " + path);
+
+		DesignSession session = new DesignSession();
+		session.open(twoStage);
+		double massOrigin = session.stats().massKg();
+
+		session.setDimension("bodyTubeLength", 0.001);
+		double massShort = session.stats().massKg();
+		session.setComponentField(idOf(session.treeJson(), "BodyTube"), "length", "0.02");
+		double massTyped = session.stats().massKg();
+		assertEquals(2, historyApplied(session.undoJson()), "two changes stand applied before the jump");
+
+		session.jumpToHistory("", 0);
+		assertEquals(0, historyApplied(session.undoJson()), "the row named origin lands on the origin");
+		assertEquals(massOrigin, session.stats().massKg(), 1e-9, "and the design is the design it was there");
+
+		session.jumpToHistory("", 2);
+		assertEquals(2, historyApplied(session.undoJson()), "the newest row walks forward again");
+		assertEquals(massTyped, session.stats().massKg(), 1e-9, "with both changes back in it");
+
+		assertTrue(session.jumpToHistory("", 1).contains("\"undo\":{"),
+				"a jump answers with the state of the buttons, like a step does");
+		assertEquals(massShort, session.stats().massKg(), 1e-9, "a row in the middle is the design of that moment");
+	}
+
 	/** The named rows of the history list, oldest saved state first, as the page receives them. */
 	private static java.util.List<String> historySteps(String undoJson) {
 		String marker = "\"steps\":[";

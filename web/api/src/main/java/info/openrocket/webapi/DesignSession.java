@@ -54,6 +54,12 @@ final class DesignSession {
 	private static final String MOTOR_SUFFIX = "/motor";
 
 	/**
+	 * How far one jump across the history list may walk. The core keeps a bounded stack, so this only
+	 * stops a jump from spinning when the row a page picked no longer exists.
+	 */
+	private static final int MAX_HISTORY_STEPS = 200;
+
+	/**
 	 * One editable dimension of the open design.
 	 *
 	 * @param min lower bound the slider may not cross, chosen around the value at load time
@@ -668,6 +674,37 @@ final class DesignSession {
 	}
 
 	/**
+	 * Переход к строке списка истории — туда, где человек помнил ошибку, а не на один шаг. Ядро умеет
+	 * ходить только по одному состоянию, поэтому шаганием занимается сервер и отдаёт один отчёт: странице
+	 * не придётся дёргать endpoints по числу шагов и перерисовываться на каждом.
+	 *
+	 * <p>Считается по числу применённых строк, а не по сырому курсору ядра: список страницы показывает
+	 * только подписанные шаги, и строка в нём означает «столько-то перемен применено». Шагов без подписи
+	 * ядро тоже копит, поэтому переход может сделать лишний шаг молча — ради строки, что видит человек.</p>
+	 *
+	 * @param target     сколько строк списка должно остаться применённым, от нуля («исходный дизайн»)
+	 *                   до самого свежего шага
+	 * @param component  id выбранного компонента, о котором отдаётся отчёт
+	 * @return отчёт о дизайне после перехода — всегда, даже если идти было некуда
+	 */
+	synchronized String jumpToHistory(String component, int target) {
+		if (document != null) {
+			for (int guard = 0; guard < MAX_HISTORY_STEPS && historyApplied() != target; guard++) {
+				boolean forward = historyApplied() < target;
+				if (forward ? !document.isRedoAvailable() : !document.isUndoAvailable()) {
+					break;
+				}
+				if (forward) {
+					document.redo();
+				} else {
+					document.undo();
+				}
+			}
+		}
+		return reportOfTouched(component);
+	}
+
+	/**
 	 * Отчёт о компоненте, которого касался шаг истории: узел «двигатель» — это не компонент, а часть
 	 * монтa, поэтому суффикс снимается, а если компонента после отмены вовсе нет (так отменяется
 	 * добавленная деталь), отчёт отдаётся о самой ракете.
@@ -687,38 +724,30 @@ final class DesignSession {
 	 */
 	String undoJson() {
 		StringBuilder steps = new StringBuilder();
-		int position = document == null ? 0 : document.getUndoPosition();
 		boolean canUndo = document != null && document.isUndoAvailable();
 		boolean canRedo = document != null && document.isRedoAvailable();
-		int applied = position;
+		int applied = 0;
 		if (document != null) {
 			List<String> descriptions = document.getUndoDescriptions();
-			// Ядро пишет подпись перемены в то состояние, из которого она выросла, и последняя подпись
-			// лежит под курсором, пока под переменой нет отдельного состояния. Значит документ уже
-			// содержит эту перемену, хотя курсор ещё не сдвинулся.
-			if (!canRedo && position < descriptions.size() && descriptions.get(position) != null) {
-				applied = position + 1;
-			}
 			// Строки без подписи — состояния, которые ядро записало молча (само загружение, путь отмены).
 			// В списке их показать нечем, и человек не должен считать, что же там было.
 			int named = 0;
-			int appliedNamed = 0;
+			int cursor = historyCursor();
 			for (int index = 0; index < descriptions.size(); index++) {
 				String text = descriptions.get(index);
 				if (text == null || text.isBlank()) {
 					continue;
 				}
-				if (index < applied) {
-					appliedNamed++;
+				if (index < cursor) {
+					applied++;
 				}
 				if (steps.length() > 0) {
 					steps.append(',');
 				}
 				steps.append('[').append(named).append(',').append(Json.string(text)).append(',')
-						.append(Json.bool(index >= applied)).append(']');
+						.append(Json.bool(index >= cursor)).append(']');
 				named++;
 			}
-			applied = appliedNamed;
 		}
 		return "{\"canUndo\":" + Json.bool(canUndo) + ",\"canRedo\":" + Json.bool(canRedo)
 				+ ",\"undo\":" + Json.string(document == null || document.getUndoDescription() == null
@@ -726,6 +755,40 @@ final class DesignSession {
 				+ ",\"redo\":" + Json.string(document == null || document.getRedoDescription() == null
 				? "" : document.getRedoDescription())
 				+ ",\"applied\":" + applied + ",\"steps\":[" + steps + "]}";
+	}
+
+	/**
+	 * Курсор истории так, как его понимает список: ядро пишет подпись перемены в то состояние, из
+	 * которого она выросла, и последняя подпись лежит под курсором, пока под переменой нет отдельного
+	 * состояния. Значит документ уже содержит эту перемену, хотя курсор ещё не сдвинулся.
+	 */
+	private int historyCursor() {
+		int position = document.getUndoPosition();
+		List<String> descriptions = document.getUndoDescriptions();
+		if (!document.isRedoAvailable() && position < descriptions.size() && descriptions.get(position) != null) {
+			return position + 1;
+		}
+		return position;
+	}
+
+	/**
+	 * Сколько подписанных строк списка применено — ровно то число, что страница читает как
+	 * {@code applied} и строит по нему выбор строки.
+	 */
+	private int historyApplied() {
+		if (document == null) {
+			return 0;
+		}
+		int cursor = historyCursor();
+		List<String> descriptions = document.getUndoDescriptions();
+		int applied = 0;
+		for (int index = 0; index < cursor && index < descriptions.size(); index++) {
+			String text = descriptions.get(index);
+			if (text != null && !text.isBlank()) {
+				applied++;
+			}
+		}
+		return applied;
 	}
 
 	/**
