@@ -70,7 +70,18 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
 	window.addEventListener('error', (event) => window.__errors.push(String(event.message)));
 	window.addEventListener('unhandledrejection', (event) => window.__errors.push(String(event.reason)));
 	const called = window.fetch;
-	window.fetch = (...args) => { window.__fetches++; return called(...args); };
+	window.fetch = (...args) => {
+		window.__fetches++;
+		return called(...args).then((response) => {
+			// Заголовок ответа виден и здесь: если меш пришёл упакованным и страница его разобрала,
+			// число вершин из заголовка совпадёт с тем, что нарисовано.
+			if (String(args[0]).includes('/api/mesh')) {
+				window.__mesh = { vertices: response.headers.get('X-Mesh-Vertices'),
+					encoding: response.headers.get('Content-Encoding') };
+			}
+			return response;
+		});
+	};
 })()` });
 await send('Page.navigate', { url });
 
@@ -110,6 +121,8 @@ const result = await evaluate(`(async () => {
 	for (let attempt = 0; attempt < 240 && mass() === null; attempt++) {
 		await wait(250);
 	}
+	// Строку состояния читаем сразу после загрузки: каждая следующая правка перезаписывает её своей подписью.
+	const loadedStatus = document.getElementById('status').textContent;
 	const originMass = mass();
 	await bump(0.25);
 	const newestMass = await bump(0.75);
@@ -117,11 +130,16 @@ const result = await evaluate(`(async () => {
 	const applied = history.options.length - 1;
 	const backHome = await pick(0);
 	const backTop = await pick(applied);
-	return JSON.stringify({ originMass, newestMass, rows, backHome, backTop, errors: window.__errors });
+	// Модель на экране: сколько вершин насчитала страница и что ей ответил сервер про упаковку меша.
+	const drawn = /(\\d+)\\s+вершин/.exec(loadedStatus);
+	return JSON.stringify({ originMass, newestMass, rows, backHome, backTop, errors: window.__errors,
+		drawn: drawn ? Number(drawn[1]) : null, statusLine: loadedStatus.slice(0, 70), mesh: window.__mesh ?? null });
 })()`);
 
-const { originMass, newestMass, rows, backHome, backTop, errors } = JSON.parse(result);
+const { originMass, newestMass, rows, backHome, backTop, errors, drawn, mesh } = JSON.parse(result);
 console.log(`масса: исходная ${originMass} кг · после правок ${newestMass} кг`);
+console.log(`модель на экране: ${drawn ?? 'не прочитано'} вершин · сервер ответил packing=`
+	+ `${mesh ? (mesh.encoding ?? 'нет') : 'нет ответа'} · в заголовке ${mesh?.vertices ?? '?'} вершин`);
 console.log(`строк в списке: ${rows.length} (${rows.join(' | ')})`);
 console.log(`переход к исходному: ${backHome.row === '0' && backHome.mass === originMass ? 'попал' : 'МИМО'} · `
 	+ `${backHome.fetches} запросов · ${backHome.millis} мс · масса ${backHome.mass} кг`);
