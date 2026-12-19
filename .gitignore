@@ -107,3 +107,7 @@ docs/build
 # Vi/Vim
 *.swp
 *.swo
+
+# Working notes for the web part: kept in the working tree, not published.
+/web/docs/technical-research.md
+/web/tools/README.md
