@@ -1,0 +1,87 @@
+// Замер TeaVM вместо оценки на глаз: прогоняет один расчётный сценарий ядра через TeaVM и
+// печатает, сколько времени заняла компиляция и какого размера получился JS. Запускается так:
+//   gradlew -I web\tools\teavm-init.gradle :teavmUsage     — что говорит сам TeaVM
+//   gradlew -I web\tools\teavm-init.gradle :teavmFlight    — прогон сценария
+// Оценок «дорого/дёшево» по составу зависимостей этот скрипт не заменяет: он меряет факт переноса.
+def teavmVersion = '0.14.1'
+
+gradle.projectsEvaluated {
+	def root = gradle.rootProject
+	def core = root.project(':core')
+	def webApi = root.project(':web-api')
+	def toolConfig = root.configurations.create('teavmTool')
+	root.dependencies.add(toolConfig.name, "org.teavm:teavm-cli:${teavmVersion}")
+
+	// Класспath сценария: только ядро и его зависимости, плюс сам класс сцены. Swing и LWJGL в
+	// браузер не тащим, поэтому именно runtime-класспath :core, а не :web-api.
+	def scenarioClasspath = {
+		def dirs = core.sourceSets.main.output.classesDirs.files + webApi.sourceSets.main.output.classesDirs.files
+		// Классы рантайма JDK: TeaVM берёт их из образа JVM по jrt-fs.jar, сам он его не находит.
+		def jrt = new File(System.getProperty('java.home'), 'lib/jrt-fs.jar')
+		(dirs + core.configurations.runtimeClasspath.files + jrt).findAll { it.exists() }
+	}
+	def toolClasspath = { -> toolConfig.files }
+
+	root.tasks.register('teavmUsage', JavaExec) {
+		group = 'reporting'
+		description = 'Shows what the TeaVM command line accepts.'
+		classpath = toolConfig
+		mainClass = 'org.teavm.cli.TeaVMRunner'
+		args '--help'
+		doFirst {
+			toolConfig.resolve().each { }
+		}
+	}
+
+	// Отправная точка на обычной JVM: те же числа, что должен выдать перенесённый сценарий.
+	root.tasks.register('teavmJvm', JavaExec) {
+		group = 'reporting'
+		description = 'Runs the flight scenario on the JVM, giving the numbers TeaVM must repeat.'
+		dependsOn webApi.tasks.named('classes')
+		classpath = webApi.sourceSets.main.runtimeClasspath
+		mainClass = 'info.openrocket.webapi.TeaVMFlight'
+	}
+
+	root.tasks.register('teavmFlight', JavaExec) {
+		group = 'reporting'
+		description = 'Compiles the flight scenario of the core to JavaScript and reports the size.'
+		dependsOn webApi.tasks.named('classes')
+		classpath = toolConfig
+		mainClass = 'org.teavm.cli.TeaVMRunner'
+		doFirst {
+			def out = new File(root.projectDir, 'web/tools/teavm-out')
+			out.deleteDir()
+			out.mkdirs()
+			// TeaVM 0.14 не умеет читать модульный образ JDK (в его jar-ах нет ни строки jrt),
+			// поэтому классы рантайма вытаскиваются jimage и подаются каталогами модулей.
+			def image = new File(root.buildDir, 'teavm-jimage')
+			if (!image.isDirectory() || !(image.listFiles()?.findAll { it.isDirectory() })) {
+				image.deleteDir()
+				image.mkdirs()
+				def jimage = new File(System.getProperty('java.home'), 'bin/jimage').absolutePath
+				def modules = new File(System.getProperty('java.home'), 'lib/modules').absolutePath
+				def process = new ProcessBuilder(jimage, 'extract', '--dir', image.absolutePath, modules)
+						.redirectErrorStream(true).start()
+				def output = process.inputStream.text
+				if (process.waitFor() != 0) {
+					throw new GradleException("jimage extract завершился неверно: ${output.take(300)}")
+				}
+			}
+			def runtimeDirs = (image.listFiles()?.findAll { it.isDirectory() } ?: [])
+			println "модулей рантайма распаковано: ${runtimeDirs.size()}"
+			def cp = scenarioClasspath() + runtimeDirs
+			println "класспath сценария: ${cp.size()} записей"
+			classpath = toolConfig.plus(root.files(scenarioClasspath()))
+			// -p принимает несколько значений, а не одну строку через разделитель: каждая запись —
+			// отдельный аргумент, иначе TeaVM собирает из них одну несуществующую директорию.
+			args = (['-p'] + cp.collect { it.absolutePath }) + ['-t', 'js', '-d', out.absolutePath,
+					'-O', '1', 'info.openrocket.webapi.TeaVMFlight']
+			println "аргументы TeaVM: количество=${args.size()} последний=${args[-1]}"
+		}
+		doLast {
+			new File(root.projectDir, 'web/tools/teavm-out').listFiles().each {
+				println "  ${it.name} ${String.format('%.0f', it.length() / 1024.0d)} КБ"
+			}
+		}
+	}
+}
