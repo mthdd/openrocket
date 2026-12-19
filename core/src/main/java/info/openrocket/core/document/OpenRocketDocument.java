@@ -835,10 +835,33 @@ public class OpenRocketDocument implements ComponentChangeListener, StateChangeL
 	public String getRedoDescription() {
 		if (!isRedoAvailable())
 			return null;
-		
+
 		return undoDescription.get(undoPosition);
 	}
-	
+
+	/**
+	 * Return the descriptions of every step the history currently holds, oldest saved state first.  An
+	 * entry is <code>null</code> for the states that were recorded without a description, which is how a
+	 * state saved on the way into {@link #undo()} differs from one an explicit position named.  The entry
+	 * at {@link #getUndoPosition()} is the step a redo would replay; the one before it is the step an undo
+	 * would take back.
+	 *
+	 * @return	a copy of the history descriptions, so that a caller may not rewrite the history itself
+	 */
+	public List<String> getUndoDescriptions() {
+		// Not List.copyOf: the list holds nulls, which that copy refuses.
+		return new ArrayList<>(undoDescription);
+	}
+
+	/**
+	 * Return where the cursor of the history stands, counted in steps from the oldest saved state.
+	 *
+	 * @return	the index of the state the design holds now
+	 */
+	public int getUndoPosition() {
+		return undoPosition;
+	}
+
 	
 	/**
 	 * Perform undo operation on the rocket.

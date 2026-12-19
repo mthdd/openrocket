@@ -124,7 +124,9 @@ const expression = `(() => {
 			// когда на сервере есть что отменять, иначе человек жмёт в пустоту.
 			undo: 'отменить=' + (document.getElementById('undo').disabled ? 'нет' : 'да')
 				+ '(' + (document.getElementById('undo').title || '—') + ') вернуть='
-				+ (document.getElementById('redo').disabled ? 'нет' : 'да'),
+				+ (document.getElementById('redo').disabled ? 'нет' : 'да')
+				+ ' || история: ' + Array.from(document.getElementById('history').options)
+					.map((option, index) => (option.selected ? '>' : '') + index + ':' + option.textContent).join(' '),
 			// Список дизайнов: сколько их сервер предложил и какой из них помечен открытым.
 			examples: (document.getElementById('examples').options.length - 1) + ' опций, поле '
 				+ document.getElementById('file').value.length + ' симв, выбрано '
@@ -396,6 +398,31 @@ if (csv) {
 	await new Promise((done) => setTimeout(done, 800));
 	const built = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
 	console.log(`выгрузка: ${built.csv}`);
+}
+
+// Шестнадцатый аргумент — номер шага: список истории выбирается пальцем и должен не только показывать
+// надписи, но и доводить до них, иначе это архив, а не откат.
+const step = dash(process.argv[16]);
+if (step) {
+	const before = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
+	console.log(`до перехода: ${before.undo}`);
+	const jumped = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+		const select = document.getElementById('history');
+		const wanted = Number(${JSON.stringify(step)});
+		const option = Array.from(select.options).find((item) => Number(item.value) === wanted);
+		if (!option) {
+			return 'нет шага ' + wanted + ' (опций ' + select.options.length + ', выбран «'
+				+ select.selectedOptions[0]?.textContent + '»)';
+		}
+		select.value = String(wanted);
+		select.dispatchEvent(new Event('change', { bubbles: true }));
+		return 'выбрал «' + option.textContent + '»';
+	})()` });
+	console.log(jumped.result.value);
+	// Откат нескольких шагов идёт однокнопочными запросами, каждый — пересчёт и сетка.
+	await new Promise((done) => setTimeout(done, 12000));
+	const after = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
+	console.log(`после перехода: ${after.undo} | ${after.params} | ${after.flight} | ${after.status}`);
 }
 
 // A screenshot through the same emulation, because the numbers say nothing about what a person sees.

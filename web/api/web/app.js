@@ -8,6 +8,7 @@ const loadButton = document.getElementById('load');
 const saveButton = document.getElementById('save');
 const undoButton = document.getElementById('undo');
 const redoButton = document.getElementById('redo');
+const historySelect = document.getElementById('history');
 const controlsEl = document.getElementById('controls');
 const statsEl = document.getElementById('stats');
 const treeEl = document.getElementById('tree');
@@ -98,6 +99,8 @@ scene.add(keyLight);
 
 let model = null;
 let selectedId = null;
+/** Курсор истории по числу из ответа сервера: по нему список шагов знает, что уже отменено. */
+let undoPosition = 0;
 /** Последняя сетка, сохранённая для 2D-схемы: она считает контур по тем же треугольникам, что и 3D. */
 let lastFigure = null;
 /** Последняя статика дизайна: по ней ставятся метки центра тяжести и центра давления на модели. */
@@ -2357,6 +2360,9 @@ function setUndoState(state) {
 		redoButton.disabled = true;
 		undoButton.title = '';
 		redoButton.title = '';
+		historySelect.textContent = '';
+		historySelect.disabled = true;
+		undoPosition = 0;
 		return;
 	}
 	undoButton.disabled = !state.canUndo;
@@ -2366,6 +2372,43 @@ function setUndoState(state) {
 	// есть нейтральный текст.
 	undoButton.title = state.undo || 'прежнее состояние';
 	redoButton.title = state.redo || 'следующее состояние';
+	// Список шагов — те же подписи, что ядро копит для меню настолки, только рядом с курсором: человек
+	// откатывается туда, где помнил ошибку, а не жмёт «Отменить» наугад пять раз. Строка списка отвечает
+	// на вопрос «сколько перемен применено», поэтому у списка есть нижняя строка с нулём — «исходный
+	// дизайн», в него тоже надо уметь откатиться. Строки без подписи сервер не отдаёт: показывать их
+	// нечем, а человек считал бы, что же там было.
+	const steps = state.steps ?? [];
+	undoPosition = state.applied ?? 0;
+	historySelect.textContent = '';
+	for (let index = steps.length; index >= 1; index--) {
+		const option = document.createElement('option');
+		option.value = String(index);
+		option.textContent = `${steps[index - 1][2] ? '↻' : '·'} ${steps[index - 1][1]}`;
+		historySelect.append(option);
+	}
+	const origin = document.createElement('option');
+	origin.value = '0';
+	origin.textContent = 'исходный дизайн';
+	historySelect.append(origin);
+	historySelect.disabled = steps.length < 1;
+	historySelect.value = String(undoPosition);
+	historySelect.title = `применено ${undoPosition} из ${steps.length}`
+		+ '; ↻ помечает то, что уже отменено и ждёт возврата';
+}
+
+/**
+ * Переход к выбранному шагу истории. Ядро умеет ходить только по одному шагу, поэтому страница жмёт их
+ * подряд, пока курсор не встанет туда, что выбрал человек, и останавливается по числу из ответа сервера,
+ * а не по своему счёту: отмена может схлопнуться, и тогда шагов оказалось бы меньше, чем казалось.
+ */
+async function jumpToStep(target) {
+	for (let guard = 0; guard < 80 && undoPosition !== target; guard++) {
+		const forward = undoPosition < target;
+		await undoRedo(forward ? '/api/redo' : '/api/undo', forward ? 'вернуто' : 'отменено');
+	}
+	if (undoPosition !== target) {
+		setStatus(`история не дошла до шага ${target + 1}`, true);
+	}
 }
 
 /**
@@ -2598,6 +2641,7 @@ async function main() {
 	saveButton.addEventListener('click', saveDesign);
 	undoButton.addEventListener('click', () => undoRedo('/api/undo', 'отменено'));
 	redoButton.addEventListener('click', () => undoRedo('/api/redo', 'вернуто'));
+	historySelect.addEventListener('change', () => jumpToStep(Number(historySelect.value)));
 	// Клавиатура та же, что в настолке: пять правок подряд без отмены — и дизайн уже не тот, что хотел.
 	window.addEventListener('keydown', (event) => {
 		// В поле работает собственный отменитель браузера: отменять текст, когда человек чинит число,

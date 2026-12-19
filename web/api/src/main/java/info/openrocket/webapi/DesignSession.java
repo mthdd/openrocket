@@ -596,14 +596,52 @@ final class DesignSession {
 	/**
 	 * Состояние кнопок отмены: можно ли отменить и вернуть, и что именно — ядро хранит подпись позиции,
 	 * и страница показывает её подсказкой, чтобы «Отменить» не было вслепую.
+	 *
+	 * <p>Список шагов — те же подписи, что ядро копит для меню настолки, от древнего состояния к свежему,
+	 * и курсор между ними. Страница рисует его выбором: человек откатывается не на один шаг, а туда, где
+	 * помнил ошибку, и видит, какие шаги уже сняты и ждут возврата.</p>
 	 */
 	String undoJson() {
-		return "{\"canUndo\":" + Json.bool(document != null && document.isUndoAvailable())
-				+ ",\"canRedo\":" + Json.bool(document != null && document.isRedoAvailable())
+		StringBuilder steps = new StringBuilder();
+		int position = document == null ? 0 : document.getUndoPosition();
+		boolean canUndo = document != null && document.isUndoAvailable();
+		boolean canRedo = document != null && document.isRedoAvailable();
+		int applied = position;
+		if (document != null) {
+			List<String> descriptions = document.getUndoDescriptions();
+			// Ядро пишет подпись перемены в то состояние, из которого она выросла, и последняя подпись
+			// лежит под курсором, пока под переменой нет отдельного состояния. Значит документ уже
+			// содержит эту перемену, хотя курсор ещё не сдвинулся.
+			if (!canRedo && position < descriptions.size() && descriptions.get(position) != null) {
+				applied = position + 1;
+			}
+			// Строки без подписи — состояния, которые ядро записало молча (само загружение, путь отмены).
+			// В списке их показать нечем, и человек не должен считать, что же там было.
+			int named = 0;
+			int appliedNamed = 0;
+			for (int index = 0; index < descriptions.size(); index++) {
+				String text = descriptions.get(index);
+				if (text == null || text.isBlank()) {
+					continue;
+				}
+				if (index < applied) {
+					appliedNamed++;
+				}
+				if (steps.length() > 0) {
+					steps.append(',');
+				}
+				steps.append('[').append(named).append(',').append(Json.string(text)).append(',')
+						.append(Json.bool(index >= applied)).append(']');
+				named++;
+			}
+			applied = appliedNamed;
+		}
+		return "{\"canUndo\":" + Json.bool(canUndo) + ",\"canRedo\":" + Json.bool(canRedo)
 				+ ",\"undo\":" + Json.string(document == null || document.getUndoDescription() == null
 				? "" : document.getUndoDescription())
 				+ ",\"redo\":" + Json.string(document == null || document.getRedoDescription() == null
-				? "" : document.getRedoDescription()) + "}";
+				? "" : document.getRedoDescription())
+				+ ",\"applied\":" + applied + ",\"steps\":[" + steps + "]}";
 	}
 
 	/**

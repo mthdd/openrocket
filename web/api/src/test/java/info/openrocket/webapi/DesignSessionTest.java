@@ -695,6 +695,58 @@ class DesignSessionTest {
 		assertNotEquals(lengthAfter, session.stats().massKg(), "and the change was there to be undone");
 	}
 
+	/**
+	 * The step list next to the undo button: the page has to be told not only that something can be
+	 * undone, but what each step was and where the cursor stands, because choosing a row means walking the
+	 * core one step at a time until the cursor in the answer says it arrived.
+	 */
+	@Test
+	void historyListNamesItsStepsAndTheCursorMovesWithUndo() throws Exception {
+		String path = System.getProperty("openrocket.twoStageFile");
+		Path twoStage = path == null ? null : Path.of(path);
+		Assumptions.assumeTrue(twoStage != null && Files.isReadable(twoStage), "two-stage design not present: " + path);
+
+		DesignSession session = new DesignSession();
+		session.open(twoStage);
+		assertEquals(0, historySteps(session.undoJson()).size(), "a design just opened has nothing to name");
+		assertEquals(0, historyApplied(session.undoJson()), "and nothing of it applied");
+
+		session.setDimension("bodyTubeLength", 0.001);
+		String first = session.undoJson();
+		assertEquals(1, historySteps(first).size(), "the first change is listed by name: " + first);
+		assertTrue(historySteps(first).get(0).contains("размер"), "and the row says what changed: " + first);
+		assertFalse(historySteps(first).get(0).endsWith(",true]"), "and it is not marked undone: " + first);
+		assertEquals(1, historyApplied(first), "so the row counts as applied: " + first);
+
+		session.setComponentField(idOf(session.treeJson(), "BodyTube"), "length", "0.02");
+		String second = session.undoJson();
+		assertEquals(2, historySteps(second).size(), "the next change adds its own row: " + second);
+		assertTrue(historySteps(second).get(1).contains("поле"), "and names it too: " + second);
+		assertEquals(2, historyApplied(second), "both changes stand applied: " + second);
+
+		session.undo("");
+		String undone = session.undoJson();
+		assertEquals(1, historyApplied(undone), "undo brings the cursor back one step: " + undone);
+		assertTrue(historySteps(undone).get(1).endsWith(",true]"), "the step it released waits for redo: " + undone);
+		assertFalse(historySteps(undone).get(0).endsWith(",true]"), "the step still in the design does not: " + undone);
+	}
+
+	/** The named rows of the history list, oldest saved state first, as the page receives them. */
+	private static java.util.List<String> historySteps(String undoJson) {
+		String marker = "\"steps\":[";
+		int from = undoJson.indexOf(marker);
+		assertTrue(from >= 0, "the answer carries the step list: " + undoJson);
+		String body = undoJson.substring(from + marker.length(), undoJson.length() - 2);
+		return body.isEmpty() ? java.util.List.of() : java.util.List.of(body.split("],\\["));
+	}
+
+	/** How many of those rows the design holds applied now: the number the page's list is built around. */
+	private static int historyApplied(String undoJson) {
+		var cursor = java.util.regex.Pattern.compile("\"applied\":(-?\\d+)").matcher(undoJson);
+		assertTrue(cursor.find(), "the answer names how much of the history is applied: " + undoJson);
+		return Integer.parseInt(cursor.group(1));
+	}
+
 	@Test
 	void everyWindowGetsItsOwnDesignAndTheQuietestIsDropped() throws Exception {
 		MeshServer.Sessions windows = new MeshServer.Sessions();
