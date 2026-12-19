@@ -79,6 +79,7 @@ public final class MeshServer {
 		http.createContext("/api/param", exchange -> server.handleParam(exchange, defaultInput));
 		http.createContext("/api/simulate", exchange -> server.handleSimulate(exchange, defaultInput));
 		http.createContext("/api/simulations", exchange -> server.handleSimulations(exchange, defaultInput));
+		http.createContext("/api/wind", exchange -> server.handleWind(exchange, defaultInput));
 		http.createContext("/api/save", exchange -> server.handleSave(exchange, defaultInput));
 		http.createContext("/api/files", exchange -> server.handleFiles(exchange));
 		http.createContext("/api/health", exchange -> server.handleText(exchange, server.health(defaultInput)));
@@ -474,6 +475,43 @@ public final class MeshServer {
 	 * changes the conditions and reports what they were; with no parameters the session's stored
 	 * conditions stand, which is why the answer carries them.</p>
 	 */
+	/**
+	 * The wind of the selected simulation, read from a CSV table of altitude levels the way the wind
+	 * table of the desktop reads it. A {@code POST} carries the text of the file as its body and answers
+	 * with the flight flown under that wind; a {@code DELETE} takes the table away and flies the average
+	 * wind again — the only way back, since the numbers of the condition bar describe the average model
+	 * and not the table.
+	 *
+	 * <p>The columns, the header and their units are the ones the core keeps in its own preferences, so a
+	 * file written for the desktop imports here without a second dialect.</p>
+	 */
+	private void handleWind(HttpExchange exchange, Path defaultInput) throws IOException {
+		Map<String, String> query = parseQuery(queryParam(exchange));
+		DesignSession session = sessionFor(query);
+		boolean drop = "DELETE".equals(exchange.getRequestMethod());
+		String csv = drop ? "" : new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+		if (!drop && csv.isBlank()) {
+			sendText(exchange, 400, "empty wind table");
+			return;
+		}
+		try {
+			if (!session.isOpen()) {
+				session.open(defaultInput);
+			}
+			long started = System.nanoTime();
+			SimulationReport flight = drop ? session.clearWindLevels()
+					: session.importWindLevels(csv, query.getOrDefault("separator", ","));
+			long millis = (System.nanoTime() - started) / 1_000_000;
+			sendJson(exchange, 200, "{\"flight\":" + flight.toJson()
+					+ ",\"simulations\":" + session.simulationsJson() + ",\"millis\":" + millis + "}");
+		} catch (IllegalArgumentException e) {
+			// Файл человек принёс чужой или без шапки: это его ошибка, а не поломка сервера.
+			sendText(exchange, 400, "wind table: " + e.getMessage());
+		} catch (Exception e) {
+			sendText(exchange, 400, "wind failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+		}
+	}
+
 	private void handleSimulate(HttpExchange exchange, Path defaultInput) throws IOException {
 		DesignSession session = sessionFor(exchange);
 		try {

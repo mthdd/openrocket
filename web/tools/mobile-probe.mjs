@@ -455,6 +455,26 @@ if (second) {
 	console.log(`после: ${pressed.sims} || галки: ${pressed.switches} || ${pressed.status}`);
 }
 
+// Восемнадцатый аргумент — путь к CSV с ветром по высотам: файл отдаётся настоящему полю файла через CDP,
+// как его отдаёт человек в проводнике, а не подсовывается странице в обход обработчика.
+const windCsv = dash(process.argv[18]);
+if (windCsv) {
+	await send('DOM.enable');
+	const doc = await send('DOM.getDocument', { depth: -1 });
+	const found = await send('DOM.querySelector',
+		{ nodeId: doc.root.nodeId, selector: '#conditions input[type="file"]' });
+	if (!found.nodeId) {
+		console.log('нет поля файла ветра по высотам');
+	} else {
+		await send('DOM.setFileInputFiles', { files: [windCsv], nodeId: found.nodeId });
+		console.log('даю файл ' + windCsv);
+		// Обработчик change читает файл и просит сервер пересчитать, поэтому ждём ответа сервера.
+		await new Promise((resolve) => setTimeout(resolve, 9000));
+		const flown = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression })).result.value);
+		console.log(`после файла: ${flown.status}`);
+	}
+}
+
 // A screenshot through the same emulation, because the numbers say nothing about what a person sees.
 const shot = dash(process.argv[5]);
 if (shot) {

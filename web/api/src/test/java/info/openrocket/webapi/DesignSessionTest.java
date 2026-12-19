@@ -639,6 +639,41 @@ class DesignSessionTest {
 	}
 
 	/**
+	 * A wind sounding instead of an assumed average: the desktop reads a CSV table of levels, and the page
+	 * has to answer with the flight flown under that table and say so, because the numbers of the
+	 * condition bar describe the average model and would otherwise keep claiming a wind the flight never
+	 * had. Clearing the table has to bring the old flight back exactly.
+	 */
+	@Test
+	void windTableFromCsvFliesTheDesignAndClearsBackToTheAverage() throws Exception {
+		String path = System.getProperty("openrocket.twoStageFile");
+		Path twoStage = path == null ? null : Path.of(path);
+		Assumptions.assumeTrue(twoStage != null && Files.isReadable(twoStage), "two-stage design not present: " + path);
+
+		DesignSession session = new DesignSession();
+		session.open(twoStage);
+		double averageApogee = session.simulate().apogeeM();
+		assertEquals("average", session.simulate().conditions().windModel(), "a design opens on the average wind");
+
+		SimulationReport tabled = session.importWindLevels(
+				"altitude,speed,direction,stddev\n0,14,270,2\n1000,20,285,3\n3000,26,300,4\n", ",");
+		assertEquals("multi", tabled.conditions().windModel(), "the answer says which wind flew the design");
+		assertEquals(3, tabled.conditions().windLevels(), "and how many levels it read: " + tabled.conditions());
+		assertEquals(3000, tabled.conditions().windTopM(), 1e-9, "and where the table stops");
+		assertNotEquals(averageApogee, tabled.apogeeM(), 1e-9, "the sounding must actually fly differently");
+
+		SimulationReport cleared = session.clearWindLevels();
+		assertEquals("average", cleared.conditions().windModel(), "clearing returns to the average model");
+		assertEquals(averageApogee, cleared.apogeeM(), 1e-9, "and the flight of the average wind comes back exactly");
+
+		assertThrows(IllegalArgumentException.class,
+				() -> session.importWindLevels("wind,speed,direction\n1,2,3\n", ","),
+				"a file without an altitude column is refused, not flown");
+		assertEquals(averageApogee, session.simulate().apogeeM(), 1e-9,
+				"and the refused import leaves the wind it had before");
+	}
+
+	/**
 	 * A motor of the thrust-curve database, picked the way the page picks one: the mount lists what it
 	 * holds and what fits it, a search narrows that, and fitting a different motor moves the mass and the
 	 * flight — which is the whole point of having a motor in the panel rather than the one the file

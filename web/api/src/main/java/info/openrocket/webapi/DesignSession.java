@@ -7,6 +7,10 @@ import info.openrocket.core.file.GeneralRocketSaver;
 import info.openrocket.core.file.RocketLoadException;
 import info.openrocket.core.logging.Warning;
 import info.openrocket.core.logging.WarningSet;
+import info.openrocket.core.models.wind.MultiLevelPinkNoiseWindModel;
+import info.openrocket.core.models.wind.WindModelType;
+import info.openrocket.core.preferences.ApplicationPreferences;
+import info.openrocket.core.startup.Application;
 import info.openrocket.core.rocketcomponent.AxialStage;
 import info.openrocket.core.rocketcomponent.BodyTube;
 import info.openrocket.core.rocketcomponent.EllipticalFinSet;
@@ -312,6 +316,71 @@ final class DesignSession {
 		} catch (NumberFormatException e) {
 			throw new IllegalArgumentException(name + " is not a number: " + value);
 		}
+	}
+
+	/**
+	 * Loads a wind-versus-altitude table from CSV text into the selected simulation, the way the wind
+	 * table of the desktop does it: the rows of the file replace the assumed average wind for this row of
+	 * the simulation list, and the answer is the flight flown under that wind, so the numbers on the
+	 * screen belong to the sounding rather than to the guess that stood before it.
+	 *
+	 * <p>Column names, the header and the units come from the preferences of the core, which is what the
+	 * import dialog of the desktop hands over, so one and the same file reads identically in both. The
+	 * text is parsed into a model of its own first: the core clears the levels before it reads them, so a
+	 * file missing its header must stay a refusal rather than become a simulation whose wind was stolen.</p>
+	 *
+	 * @param csv       the text of the file as the browser read it
+	 * @param separator the field separator the file was written with, {@code ,} or {@code ;}
+	 * @return the flight flown under the wind table
+	 * @throws IllegalArgumentException when the text has no usable rows, which the caller reports as a
+	 *                                  bad request
+	 */
+	synchronized SimulationReport importWindLevels(String csv, String separator) throws SimulationException {
+		ApplicationPreferences prefs = Application.getPreferences();
+		Path file;
+		try {
+			file = Files.createTempFile("openrocket-wind-", ".csv");
+			Files.writeString(file, csv, StandardCharsets.UTF_8);
+		} catch (IOException e) {
+			throw new IllegalArgumentException("wind csv could not be stored: " + e.getMessage());
+		}
+		try {
+			MultiLevelPinkNoiseWindModel parsed = new MultiLevelPinkNoiseWindModel();
+			parsed.importLevelsFromCSV(file.toFile(), separator,
+					prefs.getMultiLevelWindCsvImportAltitudeColumn(),
+					prefs.getMultiLevelWindCsvImportSpeedColumn(),
+					prefs.getMultiLevelWindCsvImportDirectionColumn(),
+					prefs.getMultiLevelWindCsvImportStddevColumn(),
+					prefs.getMultiLevelWindCsvImportAltitudeUnit(),
+					prefs.getMultiLevelWindCsvImportSpeedUnit(),
+					prefs.getMultiLevelWindCsvImportDirectionUnit(),
+					prefs.getMultiLevelWindCsvImportStddevUnit(),
+					prefs.isMultiLevelWindCsvImportHeader());
+			SimulationOptions options = selectedSimulation().getOptions();
+			undoPosition("ветер по высотам");
+			MultiLevelPinkNoiseWindModel model = options.getMultiLevelWindModel();
+			model.clearLevels();
+			for (MultiLevelPinkNoiseWindModel.LevelWindModel level : parsed.getLevels()) {
+				model.addWindLevel(level.getAltitude(), level.getSpeed(), level.getDirection(),
+						level.getStandardDeviation());
+			}
+			model.setAltitudeReference(parsed.getAltitudeReference());
+			options.setWindModelType(WindModelType.MULTI_LEVEL);
+			return SimulationReport.of(selectedSimulation());
+		} finally {
+			try {
+				Files.deleteIfExists(file);
+			} catch (IOException left) {
+				// Ядро заберёт временный файл за собой; из-за этого отказывать человеку в полёте не стоит.
+			}
+		}
+	}
+
+	/** Back to the average wind that the numbers of the condition bar describe. */
+	synchronized SimulationReport clearWindLevels() throws SimulationException {
+		undoPosition("ветер средний");
+		selectedSimulation().getOptions().setWindModelType(WindModelType.AVERAGE);
+		return SimulationReport.of(selectedSimulation());
 	}
 
 	private static boolean yesNo(String name, String value) {

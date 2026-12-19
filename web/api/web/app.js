@@ -1256,6 +1256,10 @@ let pendingConfiguration = null;
 /** Inputs built once and refilled afterwards, so that redrawing cannot steal focus mid-entry. */
 const conditionInputs = new Map();
 let configurationSelect = null;
+// Поле файла, а не путь: таблицу ветра человек приносит с собой, и на телефоне её путь набирать нечем.
+// Кнопка возврата нужна потому, что числа полосы условий описывают среднюю модель ветра, а не таблицу.
+let windFileInput = null;
+let windClearButton = null;
 
 function buildConditionControls() {
 	configurationSelect = document.createElement('select');
@@ -1291,6 +1295,23 @@ function buildConditionControls() {
 		label.append(box, field.label);
 		conditionsEl.append(label);
 	}
+
+	windFileInput = document.createElement('input');
+	windFileInput.type = 'file';
+	windFileInput.accept = '.csv,.txt';
+	windFileInput.title = 'таблица ветра по высотам: столбцы altitude, speed, direction и необязательный stddev';
+	windFileInput.addEventListener('change', () => importWindTable(windFileInput.files[0]));
+	const windLabel = document.createElement('label');
+	windLabel.append('ветер по высотам', windFileInput);
+	conditionsEl.append(windLabel);
+
+	windClearButton = document.createElement('button');
+	windClearButton.type = 'button';
+	windClearButton.textContent = 'снять таблицу';
+	windClearButton.title = 'вернуть средний ветер из чисел выше; таблица перекрывает их';
+	windClearButton.addEventListener('click', clearWindTable);
+	windClearButton.hidden = true;
+	conditionsEl.append(windClearButton);
 }
 
 /** Fills the condition controls from the flight that was just reported, under those conditions. */
@@ -1314,6 +1335,19 @@ function renderConditions(flight) {
 			continue;
 		}
 		box.checked = conditions[field.name] === true;
+	}
+	// Таблица высот перекрывает средние числа: они гаснут, а кнопка возврата показывается. Иначе полоса
+	// обещает, что «ветер 2 м/с» на что-то влияет, хотя считала уже совсем другая модель.
+	const tabled = (conditions.windModel ?? 'average') === 'multi';
+	if (windClearButton) {
+		windClearButton.hidden = !tabled;
+	}
+	for (const name of ['windAverageMs', 'windDeviationMs']) {
+		const input = conditionInputs.get(name);
+		if (input) {
+			input.disabled = tabled;
+			input.title = tabled ? 'перекрывается таблицей высот' : input.title;
+		}
 	}
 
 	// The configurations belong to the design, so this list changes only when a design is loaded;
@@ -1343,6 +1377,55 @@ function renderConditions(flight) {
 		if (chosen) {
 			applyConditions({ configuration: chosen.key });
 		}
+	}
+}
+
+/**
+ * Загружает таблицу ветра по высотам: текст файла уходит на сервер как есть, а возвращается с него тот
+ * же отчёт пролёта, что и от прочего расчёта, — поэтому таблица, график и адрес обновляются из одного
+ * ответа, и цифры не могут остаться от прежнего ветра.
+ */
+async function importWindTable(file) {
+	if (!file) {
+		return;
+	}
+	const started = performance.now();
+	setStatus(`читаю ${file.name}…`);
+	try {
+		const response = await fetch('/api/wind', { method: 'POST', body: await file.text() });
+		const text = await response.text();
+		if (!response.ok) {
+			setStatus(text, true);
+			return;
+		}
+		const answer = JSON.parse(text);
+		renderFlight(answer);
+		const wind = answer.flight.conditions ?? {};
+		setStatus(`${file.name}: уровней ${wind.windLevels} до ${fixed(wind.windTopM, 0)} м`
+			+ ` · апогей ${fixed(answer.flight.apogeeM, 1)} м`
+			+ ` · расчёт ${answer.millis} мс · всего ${Math.round(performance.now() - started)} мс`);
+	} catch (error) {
+		setStatus(`ошибка: ${error.message}`, true);
+	}
+}
+
+/** Возвращает средний ветер: числа полосы условий описывают именно его, а не таблицу высот. */
+async function clearWindTable() {
+	const started = performance.now();
+	setStatus('возвращаю средний ветер…');
+	try {
+		const response = await fetch('/api/wind', { method: 'DELETE' });
+		const text = await response.text();
+		if (!response.ok) {
+			setStatus(text, true);
+			return;
+		}
+		const answer = JSON.parse(text);
+		renderFlight(answer);
+		setStatus(`ветер средний · апогей ${fixed(answer.flight.apogeeM, 1)} м`
+			+ ` · всего ${Math.round(performance.now() - started)} мс`);
+	} catch (error) {
+		setStatus(`ошибка: ${error.message}`, true);
 	}
 }
 

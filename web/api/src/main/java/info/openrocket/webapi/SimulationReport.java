@@ -3,6 +3,9 @@ package info.openrocket.webapi;
 import info.openrocket.core.document.Simulation;
 import info.openrocket.core.logging.Warning;
 import info.openrocket.core.motor.MotorConfiguration;
+import info.openrocket.core.models.wind.MultiLevelPinkNoiseWindModel;
+import info.openrocket.core.models.wind.PinkNoiseWindModel;
+import info.openrocket.core.models.wind.WindModelType;
 import info.openrocket.core.rocketcomponent.FlightConfiguration;
 import info.openrocket.core.rocketcomponent.Rocket;
 import info.openrocket.core.rocketcomponent.RocketComponent;
@@ -84,7 +87,7 @@ public record SimulationReport(double apogeeM, double timeToApogeeS, double maxV
 	 */
 	public record Conditions(double launchRodLengthM, double launchAltitudeM, double windAverageMs,
 			double windDeviationMs, double turbulenceIntensity, boolean launchIntoWind,
-			boolean standardAtmosphere) {
+			boolean standardAtmosphere, String windModel, int windLevels, double windTopM) {
 	}
 
 	/**
@@ -174,11 +177,26 @@ public record SimulationReport(double apogeeM, double timeToApogeeS, double maxV
 				branch.getFirstEvent(FlightEvent.Type.RECOVERY_DEVICE_DEPLOYMENT) != null,
 				data.getBranchCount(), branch.getName(), simulation.getFlightConfigurationId().toString(),
 				configurationsOf(simulation.getRocket()),
-				new Conditions(used.getLaunchRodLength(), used.getLaunchAltitude(), used.getWindSpeedAverage(),
-						used.getWindSpeedDeviation(), used.getWindTurbulenceIntensity(), used.getLaunchIntoWind(),
-						used.isISAAtmosphere()),
+				// Геттеры скорости ядра помечены устаревшими и попутно переключают модель ветра на среднюю,
+				// поэтому тип снимается до них: иначе отчёт о полёте по таблице высот сам бы её и сбросил.
+				conditionsOf(used),
 				motorsOf(simulation.getActiveConfiguration()), seriesOf(branch), otherBranchesOf(data),
 				momentsOf(branch), List.copyOf(warnings));
+	}
+
+	/**
+	 * The conditions of the answer, read so that reporting them does not change them: the average numbers
+	 * come from the average model itself, which stays in the options even while a wind table is in force.
+	 */
+	private static Conditions conditionsOf(SimulationOptions used) {
+		boolean byLevels = used.getWindModelType() == WindModelType.MULTI_LEVEL;
+		PinkNoiseWindModel average = used.getAverageWindModel();
+		List<MultiLevelPinkNoiseWindModel.LevelWindModel> levels = used.getMultiLevelWindModel().getLevels();
+		return new Conditions(used.getLaunchRodLength(), used.getLaunchAltitude(), average.getAverage(),
+				average.getStandardDeviation(), average.getTurbulenceIntensity(), used.getLaunchIntoWind(),
+				used.isISAAtmosphere(), byLevels ? "multi" : "average",
+				byLevels ? levels.size() : 0,
+				byLevels && !levels.isEmpty() ? levels.get(levels.size() - 1).getAltitude() : 0);
 	}
 
 	/** The sampled trajectory of every branch after the first, which is the one the numbers describe. */
@@ -319,7 +337,12 @@ public record SimulationReport(double apogeeM, double timeToApogeeS, double maxV
 				+ ",\"windDeviationMs\":" + Json.number(conditions.windDeviationMs())
 				+ ",\"turbulenceIntensity\":" + Json.number(conditions.turbulenceIntensity())
 				+ ",\"launchIntoWind\":" + Json.bool(conditions.launchIntoWind())
-				+ ",\"standardAtmosphere\":" + Json.bool(conditions.standardAtmosphere()) + "}"
+				+ ",\"standardAtmosphere\":" + Json.bool(conditions.standardAtmosphere())
+				// Какая модель ветра в самом деле считала полёт: «average» значит «строки чисел выше»,
+				// «multi» — что работала таблица высот, и её последние строка и потолок видны здесь же.
+				+ ",\"windModel\":" + Json.string(conditions.windModel())
+				+ ",\"windLevels\":" + conditions.windLevels()
+				+ ",\"windTopM\":" + Json.number(conditions.windTopM()) + "}"
 				+ ",\"motors\":[" + String.join(",", motorRows) + "]"
 				+ ",\"series\":[" + String.join(",", curve) + "]"
 				+ ",\"otherBranches\":[" + String.join(",", branchRows) + "]"
